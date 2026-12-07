@@ -87,8 +87,6 @@ jobs:
       repository_name: ${{ steps.resolve.outputs.repository_name }}
       extension_id: ${{ steps.resolve.outputs.extension_id }}
       recipes: ${{ steps.resolve.outputs.recipes }}
-      actions_repo: ${{ steps.meta.outputs.actions_repo }}
-      actions_ref: ${{ steps.meta.outputs.actions_ref }}
     steps:
       - name: Validate signing inputs
         run: |
@@ -101,18 +99,11 @@ jobs:
             exit 2
           fi
 
-      - name: Identify called actions ref
-        id: meta
-        run: |
-          wf_ref='${{ github.workflow_ref }}'
-          echo "actions_repo=${wf_ref%%/.github/*}" >> "$GITHUB_OUTPUT"
-          echo "actions_ref=${wf_ref#*@}" >> "$GITHUB_OUTPUT"
-
       - name: Check out onekvm-actions scripts
         uses: actions/checkout@v7
         with:
-          repository: ${{ steps.meta.outputs.actions_repo }}
-          ref: ${{ steps.meta.outputs.actions_ref }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: actions-meta
           sparse-checkout: |
             targets.json
@@ -182,8 +173,8 @@ jobs:
         if: inputs.signing_mode != 'none'
         uses: actions/checkout@v7
         with:
-          repository: ${{ needs.resolve.outputs.actions_repo }}
-          ref: ${{ needs.resolve.outputs.actions_ref }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: actions-meta
           sparse-checkout: |
             scripts/sign-ipks.py
