@@ -14,6 +14,25 @@
         "onekvm-picokvm",
         "onekvm-qemux86-64"
       ],
+      "architectures": [
+        {
+          "arch": "riscv64_c906",
+          "machine": "onekvm-nanokvm"
+        },
+        {
+          "arch": "aarch64_cortex-a53",
+          "machine": "onekvm-nanokvm-pro"
+        },
+        {
+          "arch": "arm_cortex-a7t2hf-neon-vfpv4",
+          "machine": "onekvm-picokvm"
+        },
+        {
+          "arch": "x86_64_generic-v3",
+          "machine": "onekvm-qemux86-64"
+        }
+      ],
+      "all_arch_machine": "onekvm-qemux86-64",
       "default_sstate_mirrors": "https://ca-2.servarica.sstate.onekvm.org/0.2.0-preview",
       "default_hashserve_upstream": "wss://ca-2.servarica.sstate.onekvm.org/_hashserv",
       "x86_image_url": "https://github.com/onekvm/onekvm-distro/releases/download/ci-x86-0.2.0-preview/onekvm-qemux86-64-ci-0.2.0-preview.tar.zst",

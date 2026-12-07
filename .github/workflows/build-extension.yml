@@ -23,8 +23,16 @@ on:
         description: "Workspace directory name for the caller repository (defaults to caller repo name)"
         type: string
         default: ""
+      scope:
+        description: "Build granularity: arch (default, one build per CPU architecture), all (single allarch build), or machine (one build per machine)"
+        type: string
+        default: ""
+      architectures:
+        description: "JSON array of CPU package architectures to build when scope is arch"
+        type: string
+        default: ""
       machines:
-        description: "JSON array of OneKVM machines to build (defaults to target_version's machines)"
+        description: "JSON array of OneKVM machines to build (implies scope=machine when scope is omitted)"
         type: string
         default: ""
       distro_repo:
@@ -81,7 +89,9 @@ jobs:
       release_channel: ${{ steps.resolve.outputs.release_channel }}
       distro_repo: ${{ steps.resolve.outputs.distro_repo }}
       distro_ref: ${{ steps.resolve.outputs.distro_ref }}
+      scope: ${{ steps.resolve.outputs.scope }}
       machines: ${{ steps.resolve.outputs.machines }}
+      build_targets: ${{ steps.resolve.outputs.build_targets }}
       sstate_mirrors: ${{ steps.resolve.outputs.sstate_mirrors }}
       hashserve_upstream: ${{ steps.resolve.outputs.hashserve_upstream }}
       repository_name: ${{ steps.resolve.outputs.repository_name }}
@@ -116,6 +126,8 @@ jobs:
           python3 actions-meta/scripts/resolve-target.py \
             --registry actions-meta/targets.json \
             --target-version '${{ inputs.target_version }}' \
+            --scope '${{ inputs.scope }}' \
+            --architectures '${{ inputs.architectures }}' \
             --machines '${{ inputs.machines }}' \
             --distro-repo '${{ inputs.distro_repo }}' \
             --distro-ref '${{ inputs.distro_ref }}' \
@@ -126,14 +138,14 @@ jobs:
             --recipes '${{ inputs.recipes }}'
 
   build:
-    name: Build IPK (${{ matrix.machine }} · ${{ needs.resolve.outputs.target_version }})
+    name: Build IPK (${{ matrix.id }} · ${{ needs.resolve.outputs.target_version }})
     needs: resolve
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        machine: ${{ fromJSON(needs.resolve.outputs.machines) }}
+        include: ${{ fromJSON(needs.resolve.outputs.build_targets) }}
     defaults:
       run:
         working-directory: workspace/onekvm-distro
@@ -220,7 +232,7 @@ jobs:
           config=$(make CONF= ONEKVM_MACHINE=${{ matrix.machine }} config show)
           build_dir=$(printf '%s\n' "$config" | sed -n 's/^KAS_BUILD_DIR=//p')
           ipk_root=".oe/${build_dir#/work/}/tmp/deploy/ipk"
-          stage="${{ github.workspace }}/staged/${{ matrix.machine }}"
+          stage="${{ github.workspace }}/staged/${{ matrix.id }}"
           mkdir -p "$stage"
           for pn in ${{ needs.resolve.outputs.recipes }}; do
             find "$ipk_root" -type f -name "${pn}_*.ipk" \
@@ -232,6 +244,30 @@ jobs:
           if [ "${#files[@]}" -eq 0 ]; then
             echo "error: no IPK files found for recipes (${{ needs.resolve.outputs.recipes }}) under $ipk_root" >&2
             exit 1
+          fi
+          scope='${{ needs.resolve.outputs.scope }}'
+          if [ "$scope" = "arch" ]; then
+            for ipk in "${files[@]}"; do
+              base=$(basename "$ipk")
+              case "$base" in
+                *_${{ matrix.id }}.ipk|*_all.ipk) ;;
+                *)
+                  echo "error: $base is not a ${{ matrix.id }} or allarch package; use scope: machine for machine-specific recipes" >&2
+                  exit 1
+                  ;;
+              esac
+            done
+          elif [ "$scope" = "all" ]; then
+            for ipk in "${files[@]}"; do
+              base=$(basename "$ipk")
+              case "$base" in
+                *_all.ipk) ;;
+                *)
+                  echo "error: $base is not an allarch package; use scope: arch or scope: machine" >&2
+                  exit 1
+                  ;;
+              esac
+            done
           fi
           (cd "$stage" && sha256sum *.ipk > SHA256SUMS)
           root_pkg='${{ inputs.root_package }}'
@@ -257,7 +293,7 @@ jobs:
             suffix=".demo"
             pub_name="demo-publisher-public.asc"
           fi
-          bundle="$stage/${root_pkg}-${{ matrix.machine }}-${{ needs.resolve.outputs.target_version }}${suffix}.ipks"
+          bundle="$stage/${root_pkg}-${{ matrix.id }}-${{ needs.resolve.outputs.target_version }}${suffix}.ipks"
           pub_key="$stage/$pub_name"
           python3 actions-meta/scripts/sign-ipks.py pack \
             --root "$root_pkg" \
@@ -271,9 +307,10 @@ jobs:
             --public-key "$pub_key")
           printf '%s\n' "$verify_json"
           {
-            echo "### IPKS v2 Signing (${{ matrix.machine }} · \`${{ inputs.signing_mode }}\`)"
+            echo "### IPKS v2 Signing (${{ matrix.id }} · \`${{ inputs.signing_mode }}\`)"
             echo ""
             echo "- Bundle: \`$(basename "$bundle")\`"
+            echo "- Build machine: \`${{ matrix.machine }}\`"
             echo "- Target version: \`${{ needs.resolve.outputs.target_version }}\`"
             echo "- Algorithm: \`ECDSA-P256 / SHA-256\`"
             echo '```json'
@@ -292,7 +329,7 @@ jobs:
         if: inputs.upload_artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.artifact_name_prefix }}-${{ matrix.machine }}-${{ needs.resolve.outputs.target_version }}
+          name: ${{ inputs.artifact_name_prefix }}-${{ matrix.id }}-${{ needs.resolve.outputs.target_version }}
           path: ${{ steps.collect.outputs.stage }}
           if-no-files-found: error
           compression-level: 0

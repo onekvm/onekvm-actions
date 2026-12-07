@@ -38,7 +38,17 @@ class ResolveTargetTests(unittest.TestCase):
         self.assertEqual(result["distro_repo"], "onekvm/onekvm-distro")
         self.assertEqual(result["distro_ref"], "main")
         self.assertEqual(result["recipes"], "onekvm-extension-tailscale")
+        self.assertEqual(result["scope"], "arch")
         self.assertEqual(len(json.loads(result["machines"])), 5)
+        self.assertEqual(
+            json.loads(result["build_targets"]),
+            [
+                {"id": "riscv64_c906", "machine": "onekvm-nanokvm"},
+                {"id": "aarch64_cortex-a53", "machine": "onekvm-nanokvm-pro"},
+                {"id": "arm_cortex-a7t2hf-neon-vfpv4", "machine": "onekvm-picokvm"},
+                {"id": "x86_64_generic-v3", "machine": "onekvm-qemux86-64"},
+            ],
+        )
         self.assertTrue(result["x86_image_url"].endswith("/onekvm-qemux86-64-ci-0.2.0-preview.tar.zst"))
         self.assertEqual(result["x86_image_sha256"], "1f2fec4f7c5757103e7f9c62ae299a6c8a75c5ac19a9141f3f7b8597516a764a")
 
@@ -77,7 +87,15 @@ class ResolveTargetTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
             self.assertEqual(lines["distro_ref"], "v0.2.0-preview")
+            self.assertEqual(lines["scope"], "machine")
             self.assertEqual(lines["machines"], '["onekvm-nanokvm","onekvm-nanokvm-pro"]')
+            self.assertEqual(
+                json.loads(lines["build_targets"]),
+                [
+                    {"id": "onekvm-nanokvm", "machine": "onekvm-nanokvm"},
+                    {"id": "onekvm-nanokvm-pro", "machine": "onekvm-nanokvm-pro"},
+                ],
+            )
             self.assertEqual(lines["sstate_mirrors"], "https://sstate.example.com/all")
             self.assertEqual(lines["hashserve_upstream"], "hashserv.example.com:8686")
             self.assertEqual(lines["recipes"], "onekvm-extension-samba onekvm-samba-runtime")
@@ -95,10 +113,43 @@ class ResolveTargetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "x86_image_sha256"):
             resolve_target.resolve(registry, x86_image_url="https://example.com/x86.tar.zst")
 
+    def test_scope_modes(self):
+        registry = resolve_target.load_registry(ROOT / "targets.json")
+        arch_filtered = resolve_target.resolve(
+            registry,
+            scope="arch",
+            architectures_json='["aarch64_cortex-a53","x86_64_generic-v3"]',
+        )
+        self.assertEqual(arch_filtered["scope"], "arch")
+        self.assertEqual(
+            json.loads(arch_filtered["build_targets"]),
+            [
+                {"id": "aarch64_cortex-a53", "machine": "onekvm-nanokvm-pro"},
+                {"id": "x86_64_generic-v3", "machine": "onekvm-qemux86-64"},
+            ],
+        )
+
+        allarch = resolve_target.resolve(registry, scope="all")
+        self.assertEqual(allarch["scope"], "all")
+        self.assertEqual(
+            json.loads(allarch["build_targets"]),
+            [{"id": "all", "machine": "onekvm-qemux86-64"}],
+        )
+
+        per_machine = resolve_target.resolve(registry, scope="machine")
+        self.assertEqual(per_machine["scope"], "machine")
+        self.assertEqual(len(json.loads(per_machine["build_targets"])), 5)
+
     def test_invalid_inputs_are_rejected(self):
         registry = resolve_target.load_registry(ROOT / "targets.json")
         for kwargs, msg in (
             ({"target_version": "9.9.9"}, "unknown target_version"),
+            ({"scope": "bogus"}, "invalid scope"),
+            ({"scope": "arch", "machines_json": '["onekvm-nanokvm"]'}, "requires scope=machine"),
+            ({"scope": "machine", "architectures_json": '["aarch64_cortex-a53"]'}, "requires scope=arch"),
+            ({"machines_json": '["onekvm-nanokvm"]', "architectures_json": '["aarch64_cortex-a53"]'}, "both machines and architectures"),
+            ({"architectures_json": '["mips64"]'}, "unsupported architecture"),
+            ({"architectures_json": "[]"}, "non-empty JSON array"),
             ({"machines_json": '["onekvm-unknown"]'}, "unsupported machine"),
             ({"machines_json": "[]"}, "non-empty JSON array"),
             ({"distro_repo": "bad repo"}, "invalid distro_repo"),

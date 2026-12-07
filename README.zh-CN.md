@@ -12,7 +12,7 @@
 | 工作流 | 用途 |
 | --- | --- |
 | `.github/workflows/check-extension-recipe.yml` | 多机型快速配方解析（`bitbake -p`）与任务依赖图干跑（`bitbake -n`） |
-| `.github/workflows/build-extension.yml` | 多机型构建 `.ipk`、打包并签名校验 `.ipks` v2（支持 `demo` / `release` / `none`）并上传产物 |
+| `.github/workflows/build-extension.yml` | 按 CPU 架构（默认）、`allarch` 或机型构建 `.ipk`，打包并签名校验 `.ipks` v2（支持 `demo` / `release` / `none`）并上传产物 |
 | `.github/workflows/oe-x86-integration.yml` | 运行 `onekvm-qemux86-64` 扩展或完整 QEMU/KVM 集成测试 |
 | `.github/workflows/signing-demo.yml` | 独立 10 秒演示：ECDSA P-256 `.ipks` v2 签名、验签与载荷篡改拦截 |
 
@@ -40,14 +40,14 @@ jobs:
       extension_id: tailscale
 
   build:
-    needs: check
     uses: onekvm/onekvm-actions/.github/workflows/build-extension.yml@v0.2-preview
     with:
       target_version: 0.2.0-preview
       extension_id: tailscale
-      machines: '["onekvm-nanokvm","onekvm-nanokvm-pro","onekvm-nanokvm-go","onekvm-picokvm","onekvm-qemux86-64"]'
+      # scope 默认为 `arch`（4 个 CPU 架构：riscv64_c906、aarch64_cortex-a53、
+      # arm_cortex-a7t2hf-neon-vfpv4、x86_64_generic-v3）。纯 allarch 扩展可用 `all`，
+      # 声明了 MACHINE_ARCH 的机型专属扩展使用 `machine`。
       signing_mode: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'demo' }}
-      sstate_mirrors: ${{ vars.ONEKVM_SSTATE_MIRRORS }}
     secrets:
       signing_private_key: ${{ secrets.ONEKVM_SIGNING_PRIVATE_KEY }}
       signing_passphrase: ${{ secrets.ONEKVM_SIGNING_PASSPHRASE }}
