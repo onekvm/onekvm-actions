@@ -52,9 +52,21 @@ on:
         type: boolean
         default: true
       build_image:
-        description: "Build the x86 QEMU image and update bundle before testing in extension mode"
+        description: "Build the x86 QEMU image and update bundle in extension mode when using the OE rebuild path"
         type: boolean
         default: true
+      use_prebuilt_image:
+        description: "Use the target's prebuilt QEMU image in extension mode when available"
+        type: boolean
+        default: true
+      x86_image_url:
+        description: "Override the prebuilt x86 image bundle URL"
+        type: string
+        default: ""
+      x86_image_sha256:
+        description: "Override the prebuilt x86 image bundle SHA-256"
+        type: string
+        default: ""
       test_command:
         description: "Optional shell command run in workspace/onekvm-distro after the extension-mode builds"
         type: string
@@ -78,6 +90,8 @@ jobs:
       repository_name: ${{ steps.resolve.outputs.repository_name }}
       extension_id: ${{ steps.resolve.outputs.extension_id }}
       recipes: ${{ steps.resolve.outputs.recipes }}
+      x86_image_url: ${{ steps.resolve.outputs.x86_image_url }}
+      x86_image_sha256: ${{ steps.resolve.outputs.x86_image_sha256 }}
     steps:
       - name: Validate integration inputs
         env:
@@ -121,6 +135,8 @@ jobs:
           REPOSITORY_NAME: ${{ inputs.repository_name || github.event.repository.name }}
           EXTENSION_ID: ${{ inputs.extension_id }}
           RECIPES: ${{ inputs.recipes }}
+          X86_IMAGE_URL: ${{ inputs.x86_image_url }}
+          X86_IMAGE_SHA256: ${{ inputs.x86_image_sha256 }}
         run: |
           python3 actions-meta/scripts/resolve-target.py \
             --registry actions-meta/targets.json \
@@ -132,7 +148,9 @@ jobs:
             --hashserve-upstream "$HASHSERVE_UPSTREAM" \
             --repository-name "$REPOSITORY_NAME" \
             --extension-id "$EXTENSION_ID" \
-            --recipes "$RECIPES"
+            --recipes "$RECIPES" \
+            --x86-image-url "$X86_IMAGE_URL" \
+            --x86-image-sha256 "$X86_IMAGE_SHA256"
 
   integration:
     name: OE x86 integration (${{ inputs.mode }} · ${{ needs.resolve.outputs.target_version }})
@@ -146,6 +164,7 @@ jobs:
       GIT_TERMINAL_PROMPT: "0"
       ONEKVM_MACHINE: onekvm-qemux86-64
       KAS_BUILD_DIR: /work/build-qemux86-64
+      USE_PREBUILT_X86: ${{ inputs.mode == 'extension' && inputs.use_prebuilt_image && needs.resolve.outputs.x86_image_url != '' }}
       ONEKVM_DISABLE_PRIVATE_LAYER: "1"
       ONEKVM_DISABLE_DEV_REPOS: "1"
       ONEKVM_SEED_GIT_MIRRORS: "0"
@@ -195,6 +214,47 @@ jobs:
           path: workspace/onekvm-distro
           persist-credentials: false
 
+      - name: Install host QEMU test tools
+        if: env.USE_PREBUILT_X86 == 'true' && runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils mtools gnupg zstd
+
+      - name: Cache prebuilt x86 image archive
+        if: env.USE_PREBUILT_X86 == 'true'
+        uses: actions/cache@v6
+        with:
+          path: workspace/onekvm-distro/.oe/prebuilt-x86.tar.zst
+          key: prebuilt-x86-v1-${{ needs.resolve.outputs.x86_image_sha256 }}
+
+      - name: Prepare prebuilt x86 image
+        if: env.USE_PREBUILT_X86 == 'true'
+        env:
+          X86_IMAGE_URL: ${{ needs.resolve.outputs.x86_image_url }}
+          X86_IMAGE_SHA256: ${{ needs.resolve.outputs.x86_image_sha256 }}
+        run: |
+          set -euo pipefail
+          archive=.oe/prebuilt-x86.tar.zst
+          mkdir -p .oe
+          verify_archive() {
+            printf '%s  %s\n' "$X86_IMAGE_SHA256" "$1" | sha256sum -c -
+          }
+          if [ ! -f "$archive" ] || ! verify_archive "$archive"; then
+            trap 'rm -f -- "$archive.partial"' EXIT
+            curl --fail --location --retry 3 --output "$archive.partial" -- "$X86_IMAGE_URL"
+            verify_archive "$archive.partial"
+            mv -f -- "$archive.partial" "$archive"
+          fi
+          stage=$(mktemp -d .oe/prebuilt-x86.XXXXXX)
+          trap 'rm -rf -- "$stage"' EXIT
+          tar --zstd --no-same-owner --no-same-permissions -xf "$archive" -C "$stage"
+          for required in onekvm-image-onekvm-qemux86-64.rootfs.wic.qcow2 \
+                          onekvm-image-onekvm-qemux86-64.rootfs.qemuboot.conf ovmf.qcow2; do
+            test -s "$stage/$required"
+          done
+          rm -rf -- .oe/prebuilt-x86
+          mv -- "$stage" .oe/prebuilt-x86
+
       - name: Cache base OE layer repositories
         uses: actions/cache@v6
         with:
@@ -219,10 +279,10 @@ jobs:
             oe-x86-sstate-v1-onekvm-qemux86-64-
 
       - name: Build x86 QEMU image and update bundle
-        if: inputs.mode == 'extension' && inputs.build_image
+        if: inputs.mode == 'extension' && inputs.build_image && env.USE_PREBUILT_X86 != 'true'
         run: make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build image
 
-      - name: Build x86 extension IPKs and feed metadata
+      - name: Build x86 extension IPKs
         if: inputs.mode == 'extension'
         env:
           EXPLICIT_RECIPES: ${{ inputs.recipes != '' }}
@@ -230,11 +290,15 @@ jobs:
           EXTENSION_ID: ${{ needs.resolve.outputs.extension_id }}
         run: |
           set -euo pipefail
+          metadata=()
+          if [ "$USE_PREBUILT_X86" != 'true' ]; then
+            metadata=(onekvm-feed-metadata)
+          fi
           if [ "$EXPLICIT_RECIPES" = 'true' ]; then
             read -r -a recipes < <(printf '%s\n' "$RECIPES")
-            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 -- build package onekvm-feed-metadata "${recipes[@]}"
+            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 -- build package "${metadata[@]}" "${recipes[@]}"
           else
-            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 -- build extension "$EXTENSION_ID" onekvm-feed-metadata
+            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 -- build extension "$EXTENSION_ID" "${metadata[@]}"
           fi
 
       - name: Run x86 integration test
@@ -244,10 +308,20 @@ jobs:
           TEST_COMMAND: ${{ inputs.test_command }}
         run: |
           set -euo pipefail
+          if [ "$USE_PREBUILT_X86" = 'true' ]; then
+            export ONEKVM_PREBUILT_X86=1 ONEKVM_DISTRO_DIR="$PWD"
+            export DEPLOY_DIR_IMAGE="$PWD/.oe/prebuilt-x86"
+            export ONEKVM_PREBUILT_IPK_DIR="$DEPLOY_DIR_IMAGE/ipk"
+            export KAS_BUILD_DIR="$PWD/.oe/build-qemux86-64"
+            export ONEKVM_TEST_RESULTS_DIR="$PWD/.oe/test-results"
+            export ONEKVM_DOWNLOADS_DIR="$PWD/.oe/downloads"
+          fi
           if [ "$MODE" = 'full' ]; then
             make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 "$SUITE"
           elif [ -n "$TEST_COMMAND" ]; then
             bash -euo pipefail -c "$TEST_COMMAND"
+          elif [ "$USE_PREBUILT_X86" = 'true' ]; then
+            MAX_TOTAL_P95_MS=0 MAX_HEALTH_P95_MS=0 sh scripts/x86/cold-boot-test.sh 1
           else
             make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 smoke
           fi

@@ -70,9 +70,13 @@ jobs:
 | Input | Default | Effect |
 | --- | --- | --- |
 | `cache_sstate` | `true` | Restore the caller repository's `onekvm-qemux86-64` sstate cache. Save a non-empty cache on a miss, including after a failed build or test. |
-| `build_image` | `true` | In extension mode, build the QEMU image and update bundle before building the extension and `onekvm-feed-metadata` IPKs. Set to `false` when the test needs only IPKs or the runner already has the required image artifacts. |
+| `use_prebuilt_image` | `true` | In extension mode, use the target’s prebuilt QEMU image and bundled IPKs when available. Set to `false` for an OE image build. |
+| `x86_image_url`, `x86_image_sha256` | Target registry | Override the prebuilt archive URL and its SHA-256. |
+| `build_image` | `true` | In extension mode with an OE rebuild, build the QEMU image and update bundle before the extension and feed metadata IPKs. Set to `false` when the test uses existing artifacts or needs only IPKs. |
 
-In extension mode, `test_command` runs from `workspace/onekvm-distro` with `ONEKVM_MACHINE=onekvm-qemux86-64` and `KAS_BUILD_DIR=/work/build-qemux86-64`. Omitting `test_command` runs `make test x86 smoke`, which requires the image and update bundle.
+In extension mode, `test_command` runs from `workspace/onekvm-distro` with `ONEKVM_MACHINE=onekvm-qemux86-64`. The prebuilt path runs on the host with `ONEKVM_PREBUILT_X86=1` and provides the extracted image and package paths in `DEPLOY_DIR_IMAGE` and `ONEKVM_PREBUILT_IPK_DIR`. `KAS_BUILD_DIR` points to the local x86 build directory in prebuilt mode and to `/work/build-qemux86-64` in rebuild mode. Self-hosted runners using the prebuilt path need QEMU, mtools, SSH, GnuPG, and zstd.
+
+Omitting `test_command` runs one guest boot and health check with a prebuilt image, or `make test x86 smoke` with an OE rebuild.
 
 ## Versioning
 

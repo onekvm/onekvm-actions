@@ -9,6 +9,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 KNOWN_MACHINES = {
@@ -42,6 +43,8 @@ def resolve(
     repository_name: str = "",
     extension_id: str = "",
     recipes: str = "",
+    x86_image_url: str = "",
+    x86_image_sha256: str = "",
 ) -> dict[str, str]:
     version = target_version.strip() or registry.get("default_target", "")
     targets = registry["targets"]
@@ -89,6 +92,16 @@ def resolve(
 
     resolved_mirrors = sstate_mirrors.strip() or entry.get("default_sstate_mirrors", "")
     resolved_hashserve = hashserve_upstream.strip() or entry.get("default_hashserve_upstream", "")
+    resolved_image_url = x86_image_url.strip() or entry.get("x86_image_url", "")
+    resolved_image_sha256 = (x86_image_sha256.strip() or entry.get("x86_image_sha256", "")).lower()
+    if resolved_image_url:
+        parsed_url = urlsplit(resolved_image_url)
+        if (parsed_url.scheme not in ("http", "https") or not parsed_url.hostname
+                or any(char.isspace() for char in resolved_image_url)):
+            raise ValueError("x86_image_url must be an HTTP or HTTPS URL")
+    if resolved_image_url or resolved_image_sha256:
+        if not resolved_image_url or not re.fullmatch(r"[0-9a-f]{64}", resolved_image_sha256):
+            raise ValueError("prebuilt x86 images require a URL and a 64-digit x86_image_sha256")
 
     return {
         "target_version": version,
@@ -102,6 +115,8 @@ def resolve(
         "repository_name": resolved_repo_name,
         "extension_id": resolved_ext_id,
         "recipes": resolved_recipes,
+        "x86_image_url": resolved_image_url,
+        "x86_image_sha256": resolved_image_sha256,
     }
 
 
@@ -117,6 +132,8 @@ def main() -> int:
     parser.add_argument("--repository-name", default="")
     parser.add_argument("--extension-id", default="")
     parser.add_argument("--recipes", default="")
+    parser.add_argument("--x86-image-url", default="")
+    parser.add_argument("--x86-image-sha256", default="")
     parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT", ""))
     args = parser.parse_args()
 
@@ -133,6 +150,8 @@ def main() -> int:
             repository_name=args.repository_name,
             extension_id=args.extension_id,
             recipes=args.recipes,
+            x86_image_url=args.x86_image_url,
+            x86_image_sha256=args.x86_image_sha256,
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -70,9 +70,13 @@ jobs:
 | 输入 | 默认值 | 作用 |
 | --- | --- | --- |
 | `cache_sstate` | `true` | 恢复调用方仓库的 `onekvm-qemux86-64` sstate 缓存。缓存未命中时，只要缓存非空就保存，即使构建或测试失败。 |
-| `build_image` | `true` | 扩展模式先构建 QEMU 镜像和更新包，再构建扩展和 `onekvm-feed-metadata` 的 IPK。测试只需 IPK 或 runner 已有测试所需的镜像产物时，可设为 `false`。 |
+| `use_prebuilt_image` | `true` | 扩展模式优先使用目标版本的预构建 QEMU 镜像及随附 IPK。设为 `false` 可使用 OE 构建镜像。 |
+| `x86_image_url`、`x86_image_sha256` | 目标版本配置 | 覆盖预构建压缩包的 URL 和 SHA-256。 |
+| `build_image` | `true` | 扩展模式使用 OE 重建时，先构建 QEMU 镜像和更新包，再构建扩展和 feed 元数据的 IPK。测试使用已有产物或只需 IPK 时，可设为 `false`。 |
 
-扩展模式下，`test_command` 在 `workspace/onekvm-distro` 中运行，环境变量为 `ONEKVM_MACHINE=onekvm-qemux86-64` 和 `KAS_BUILD_DIR=/work/build-qemux86-64`。省略 `test_command` 将运行 `make test x86 smoke`，需要镜像和更新包。
+扩展模式下，`test_command` 在 `workspace/onekvm-distro` 中运行，`ONEKVM_MACHINE=onekvm-qemux86-64`。预构建模式在宿主机运行，设置 `ONEKVM_PREBUILT_X86=1`，并通过 `DEPLOY_DIR_IMAGE` 和 `ONEKVM_PREBUILT_IPK_DIR` 提供解压后的镜像和包路径。`KAS_BUILD_DIR` 在预构建模式下指向本地 x86 构建目录，在重建模式下为 `/work/build-qemux86-64`。自托管 runner 使用预构建模式需安装 QEMU、mtools、SSH、GnuPG 和 zstd。
+
+省略 `test_command` 时，预构建模式执行一次虚拟机启动和健康检查，OE 重建模式运行 `make test x86 smoke`。
 
 ## 版本管理
 

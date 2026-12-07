@@ -39,6 +39,8 @@ class ResolveTargetTests(unittest.TestCase):
         self.assertEqual(result["distro_ref"], "main")
         self.assertEqual(result["recipes"], "onekvm-extension-tailscale")
         self.assertEqual(len(json.loads(result["machines"])), 5)
+        self.assertTrue(result["x86_image_url"].endswith("/onekvm-qemux86-64-ci-0.2.0-preview.tar.zst"))
+        self.assertEqual(result["x86_image_sha256"], "1f2fec4f7c5757103e7f9c62ae299a6c8a75c5ac19a9141f3f7b8597516a764a")
 
     def test_overrides_and_cli_github_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -61,6 +63,10 @@ class ResolveTargetTests(unittest.TestCase):
                     "onekvm-extension-samba",
                     "--recipes",
                     "onekvm-extension-samba onekvm-samba-runtime",
+                    "--x86-image-url",
+                    "https://example.com/x86.tar.zst",
+                    "--x86-image-sha256",
+                    "AB" * 32,
                     "--github-output",
                     str(out),
                 ],
@@ -75,6 +81,19 @@ class ResolveTargetTests(unittest.TestCase):
             self.assertEqual(lines["sstate_mirrors"], "https://sstate.example.com/all")
             self.assertEqual(lines["hashserve_upstream"], "hashserv.example.com:8686")
             self.assertEqual(lines["recipes"], "onekvm-extension-samba onekvm-samba-runtime")
+            self.assertEqual(lines["x86_image_url"], "https://example.com/x86.tar.zst")
+            self.assertEqual(lines["x86_image_sha256"], "ab" * 32)
+
+    def test_target_without_prebuilt_image(self):
+        registry = resolve_target.load_registry(ROOT / "targets.json")
+        entry = registry["targets"]["0.2.0-preview"]
+        del entry["x86_image_url"]
+        del entry["x86_image_sha256"]
+        result = resolve_target.resolve(registry)
+        self.assertEqual(result["x86_image_url"], "")
+        self.assertEqual(result["x86_image_sha256"], "")
+        with self.assertRaisesRegex(ValueError, "x86_image_sha256"):
+            resolve_target.resolve(registry, x86_image_url="https://example.com/x86.tar.zst")
 
     def test_invalid_inputs_are_rejected(self):
         registry = resolve_target.load_registry(ROOT / "targets.json")
@@ -84,6 +103,8 @@ class ResolveTargetTests(unittest.TestCase):
             ({"machines_json": "[]"}, "non-empty JSON array"),
             ({"distro_repo": "bad repo"}, "invalid distro_repo"),
             ({"recipes": "bad;recipe"}, "invalid recipe name"),
+            ({"x86_image_sha256": "bad"}, "x86_image_sha256"),
+            ({"x86_image_url": "file:///tmp/x86.tar.zst"}, "x86_image_url"),
         ):
             with self.subTest(kwargs=kwargs):
                 with self.assertRaisesRegex(ValueError, msg):
