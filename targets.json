@@ -14,7 +14,7 @@
         "onekvm-picokvm",
         "onekvm-qemux86-64"
       ],
-      "default_sstate_mirrors": "",
+      "default_sstate_mirrors": "https://ca-2.servarica.sstate.onekvm.org/0.2.0-preview",
       "default_hashserve_upstream": "",
       "x86_image_url": "https://github.com/onekvm/onekvm-distro/releases/download/ci-x86-0.2.0-preview/onekvm-qemux86-64-ci-0.2.0-preview.tar.zst",
       "x86_image_sha256": "1f2fec4f7c5757103e7f9c62ae299a6c8a75c5ac19a9141f3f7b8597516a764a"
