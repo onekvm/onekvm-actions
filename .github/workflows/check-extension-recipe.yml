@@ -94,7 +94,8 @@ jobs:
       ONEKVM_DISABLE_DEV_REPOS: "1"
       ONEKVM_SEED_GIT_MIRRORS: "0"
       ONEKVM_RELEASE_CHANNEL: ${{ needs.resolve.outputs.release_channel }}
-      ONEKVM_SSTATE_MIRRORS: ${{ needs.resolve.outputs.sstate_mirrors }}
+      # check machine and bitbake -n are dry-run graph checks and never fetch
+      # sstate tarballs; omit ONEKVM_SSTATE_MIRRORS to avoid useless HEAD probes.
       ONEKVM_DEBUG_WORKTREES: ${{ needs.resolve.outputs.repository_name }}
       ONEKVM_COMPONENT_TARGETS: ${{ needs.resolve.outputs.recipes }}
     steps:
