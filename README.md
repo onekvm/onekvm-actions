@@ -67,6 +67,13 @@ jobs:
       sstate_mirrors: ${{ vars.ONEKVM_SSTATE_MIRRORS }}
 ```
 
+| Input | Default | Effect |
+| --- | --- | --- |
+| `cache_sstate` | `true` | Restore the caller repository's `onekvm-qemux86-64` sstate cache. Save it after successful push or manual runs. |
+| `build_image` | `true` | In extension mode, build the QEMU image and update bundle after building the extension and `onekvm-feed-metadata` IPKs. Set to `false` when the test needs only IPKs or the runner already has the required image artifacts. |
+
+In extension mode, `test_command` runs from `workspace/onekvm-distro` with `ONEKVM_MACHINE=onekvm-qemux86-64` and `KAS_BUILD_DIR=/work/build-qemux86-64`. Omitting `test_command` runs `make test x86 smoke`, which requires the image and update bundle.
+
 ## Versioning
 
 `onekvm-actions` aligns its version series with `onekvm-distro` (`0.2.0-preview` → `0.2.z` → `0.3.z` → `1.x.y`). See [VERSIONING.md](VERSIONING.md) for tag policy and multi-version matrix support.

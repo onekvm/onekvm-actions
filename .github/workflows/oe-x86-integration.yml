@@ -47,8 +47,16 @@ on:
         description: "JSON array of runner labels (must provide /dev/kvm for QEMU acceleration)"
         type: string
         default: '["ubuntu-24.04"]'
+      cache_sstate:
+        description: "Use the caller-repository GitHub Actions cache for x86 sstate"
+        type: boolean
+        default: true
+      build_image:
+        description: "Build the x86 QEMU image and update bundle before testing in extension mode"
+        type: boolean
+        default: true
       test_command:
-        description: "Optional shell command run in workspace/onekvm-distro after building x86 IPKs in extension mode"
+        description: "Optional shell command run in workspace/onekvm-distro after the extension-mode builds"
         type: string
         default: ""
       timeout_minutes:
@@ -72,32 +80,30 @@ jobs:
       recipes: ${{ steps.resolve.outputs.recipes }}
     steps:
       - name: Validate integration inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          SUITE: ${{ inputs.suite }}
+          EXTENSION_ID: ${{ inputs.extension_id }}
+          RECIPES: ${{ inputs.recipes }}
         run: |
-          case '${{ inputs.mode }}' in
+          case "$MODE" in
             extension|full) ;;
             *) echo "error: mode must be extension or full" >&2; exit 2 ;;
           esac
-          case '${{ inputs.suite }}' in
+          case "$SUITE" in
             smoke|all) ;;
             *) echo "error: suite must be smoke or all" >&2; exit 2 ;;
           esac
-          if [ '${{ inputs.mode }}' = 'extension' ] && [ -z '${{ inputs.extension_id }}' ] && [ -z '${{ inputs.recipes }}' ]; then
+          if [ "$MODE" = 'extension' ] && [ -z "$EXTENSION_ID" ] && [ -z "$RECIPES" ]; then
             echo "error: extension mode requires extension_id or recipes" >&2
             exit 2
           fi
 
-      - name: Identify called actions ref
-        id: meta
-        run: |
-          wf_ref='${{ github.workflow_ref }}'
-          echo "actions_repo=${wf_ref%%/.github/*}" >> "$GITHUB_OUTPUT"
-          echo "actions_ref=${wf_ref#*@}" >> "$GITHUB_OUTPUT"
-
       - name: Check out onekvm-actions metadata
         uses: actions/checkout@v7
         with:
-          repository: ${{ steps.meta.outputs.actions_repo }}
-          ref: ${{ steps.meta.outputs.actions_ref }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: actions-meta
           sparse-checkout: |
             targets.json
@@ -106,18 +112,27 @@ jobs:
 
       - name: Resolve target settings
         id: resolve
+        env:
+          TARGET_VERSION: ${{ inputs.target_version }}
+          DISTRO_REPO: ${{ inputs.distro_repo }}
+          DISTRO_REF: ${{ inputs.distro_ref }}
+          SSTATE_MIRRORS: ${{ inputs.sstate_mirrors }}
+          HASHSERVE_UPSTREAM: ${{ inputs.hashserve_upstream }}
+          REPOSITORY_NAME: ${{ inputs.repository_name || github.event.repository.name }}
+          EXTENSION_ID: ${{ inputs.extension_id }}
+          RECIPES: ${{ inputs.recipes }}
         run: |
           python3 actions-meta/scripts/resolve-target.py \
             --registry actions-meta/targets.json \
-            --target-version '${{ inputs.target_version }}' \
+            --target-version "$TARGET_VERSION" \
             --machines '["onekvm-qemux86-64"]' \
-            --distro-repo '${{ inputs.distro_repo }}' \
-            --distro-ref '${{ inputs.distro_ref }}' \
-            --sstate-mirrors '${{ inputs.sstate_mirrors }}' \
-            --hashserve-upstream '${{ inputs.hashserve_upstream }}' \
-            --repository-name '${{ inputs.repository_name || github.event.repository.name }}' \
-            --extension-id '${{ inputs.extension_id }}' \
-            --recipes '${{ inputs.recipes }}'
+            --distro-repo "$DISTRO_REPO" \
+            --distro-ref "$DISTRO_REF" \
+            --sstate-mirrors "$SSTATE_MIRRORS" \
+            --hashserve-upstream "$HASHSERVE_UPSTREAM" \
+            --repository-name "$REPOSITORY_NAME" \
+            --extension-id "$EXTENSION_ID" \
+            --recipes "$RECIPES"
 
   integration:
     name: OE x86 integration (${{ inputs.mode }} · ${{ needs.resolve.outputs.target_version }})
@@ -129,20 +144,30 @@ jobs:
         working-directory: workspace/onekvm-distro
     env:
       GIT_TERMINAL_PROMPT: "0"
+      ONEKVM_MACHINE: onekvm-qemux86-64
+      KAS_BUILD_DIR: /work/build-qemux86-64
       ONEKVM_DISABLE_PRIVATE_LAYER: "1"
       ONEKVM_DISABLE_DEV_REPOS: "1"
       ONEKVM_SEED_GIT_MIRRORS: "0"
+      ONEKVM_SSTATE_DAYS: "7"
       ONEKVM_RELEASE_CHANNEL: ${{ needs.resolve.outputs.release_channel }}
       ONEKVM_SSTATE_MIRRORS: ${{ needs.resolve.outputs.sstate_mirrors }}
       ONEKVM_BB_HASHSERVE_UPSTREAM: ${{ needs.resolve.outputs.hashserve_upstream }}
       ONEKVM_DEBUG_WORKTREES: ${{ needs.resolve.outputs.repository_name }}
     steps:
+      - name: Free disk space for OpenEmbedded
+        if: runner.environment == 'github-hosted'
+        working-directory: ${{ github.workspace }}
+        run: |
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h "$PWD"
+
       - name: Check runner prerequisites
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
           docker info >/dev/null 2>&1 || podman info >/dev/null
-          if [ ! -c /dev/kvm ] || [ ! -w /dev/kvm ]; then
+          if [ ! -c /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
             echo "error: /dev/kvm is not readable/writable on this runner; use a KVM-enabled runner" >&2
             exit 1
           fi
@@ -173,23 +198,57 @@ jobs:
           restore-keys: |
             oe-base-layers-v1-
 
-      - name: Run x86 integration test
+      - name: Restore per-machine sstate cache
+        id: sstate-cache
+        if: inputs.cache_sstate
+        uses: actions/cache/restore@v6
+        with:
+          path: workspace/onekvm-distro/.oe/sstate-cache
+          key: oe-x86-sstate-v1-onekvm-qemux86-64-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}-${{ github.sha }}
+          restore-keys: |
+            oe-x86-sstate-v1-onekvm-qemux86-64-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}-
+            oe-x86-sstate-v1-onekvm-qemux86-64-
+
+      - name: Build x86 extension IPKs and feed metadata
+        if: inputs.mode == 'extension'
+        env:
+          EXPLICIT_RECIPES: ${{ inputs.recipes != '' }}
+          RECIPES: ${{ needs.resolve.outputs.recipes }}
+          EXTENSION_ID: ${{ needs.resolve.outputs.extension_id }}
         run: |
           set -euo pipefail
-          if [ '${{ inputs.mode }}' = 'full' ]; then
-            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 ${{ inputs.suite }}
+          if [ "$EXPLICIT_RECIPES" = 'true' ]; then
+            read -r -a recipes < <(printf '%s\n' "$RECIPES")
+            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 -- build package onekvm-feed-metadata "${recipes[@]}"
           else
-            if [ -n '${{ inputs.recipes }}' ]; then
-              make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build package ${{ needs.resolve.outputs.recipes }}
-            else
-              make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build extension ${{ needs.resolve.outputs.extension_id }}
-            fi
-            if [ -n '${{ inputs.test_command }}' ]; then
-              bash -euo pipefail -c '${{ inputs.test_command }}'
-            else
-              make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 smoke
-            fi
+            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 -- build extension "$EXTENSION_ID" onekvm-feed-metadata
           fi
+
+      - name: Build x86 QEMU image and update bundle
+        if: inputs.mode == 'extension' && inputs.build_image
+        run: make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build image
+
+      - name: Run x86 integration test
+        env:
+          MODE: ${{ inputs.mode }}
+          SUITE: ${{ inputs.suite }}
+          TEST_COMMAND: ${{ inputs.test_command }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = 'full' ]; then
+            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 "$SUITE"
+          elif [ -n "$TEST_COMMAND" ]; then
+            bash -euo pipefail -c "$TEST_COMMAND"
+          else
+            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 smoke
+          fi
+
+      - name: Save per-machine sstate cache
+        if: inputs.cache_sstate && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.sstate-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: workspace/onekvm-distro/.oe/sstate-cache
+          key: ${{ steps.sstate-cache.outputs.cache-primary-key }}
 
       - name: Upload x86 test diagnostics
         if: always()
