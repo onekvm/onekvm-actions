@@ -269,7 +269,7 @@ jobs:
               esac
             done
           fi
-          (cd "$stage" && sha256sum *.ipk > SHA256SUMS)
+          (cd "$stage" && sha256sum -- *.ipk > SHA256SUMS)
           root_pkg='${{ inputs.root_package }}'
           if [ -z "$root_pkg" ]; then
             root_pkg=$(printf '%s' '${{ needs.resolve.outputs.recipes }}' | awk '{ print $1 }')
