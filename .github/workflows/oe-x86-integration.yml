@@ -1,0 +1,203 @@
+name: OE x86_64 integration test
+
+on:
+  workflow_call:
+    inputs:
+      target_version:
+        description: "OneKVM target OS version defined in targets.json (default: 0.2.0-preview)"
+        type: string
+        default: "0.2.0-preview"
+      mode:
+        description: "Integration mode: extension (build x86 IPK + test) or full (run make test x86 <suite>)"
+        type: string
+        default: "extension"
+      suite:
+        description: "Suite for full mode: smoke or all"
+        type: string
+        default: "smoke"
+      extension_id:
+        description: "Extension ID to build and test in extension mode"
+        type: string
+        default: ""
+      recipes:
+        description: "Optional explicit space-separated recipe PNs for extension mode"
+        type: string
+        default: ""
+      repository_name:
+        description: "Workspace directory name for the caller repository (defaults to caller repo name)"
+        type: string
+        default: ""
+      distro_repo:
+        description: "Override onekvm-distro GitHub repository (<owner>/<repo>)"
+        type: string
+        default: ""
+      distro_ref:
+        description: "Override onekvm-distro Git ref (branch, tag, or commit)"
+        type: string
+        default: ""
+      sstate_mirrors:
+        description: "Override ONEKVM_SSTATE_MIRRORS"
+        type: string
+        default: ""
+      hashserve_upstream:
+        description: "Override ONEKVM_BB_HASHSERVE_UPSTREAM"
+        type: string
+        default: ""
+      runner_labels:
+        description: "JSON array of runner labels (must provide /dev/kvm for QEMU acceleration)"
+        type: string
+        default: '["ubuntu-24.04"]'
+      test_command:
+        description: "Optional shell command run in workspace/onekvm-distro after building x86 IPKs in extension mode"
+        type: string
+        default: ""
+      timeout_minutes:
+        description: "Job timeout in minutes"
+        type: number
+        default: 180
+
+jobs:
+  resolve:
+    name: Resolve target (${{ inputs.target_version }})
+    runs-on: ubuntu-24.04
+    outputs:
+      target_version: ${{ steps.resolve.outputs.target_version }}
+      release_channel: ${{ steps.resolve.outputs.release_channel }}
+      distro_repo: ${{ steps.resolve.outputs.distro_repo }}
+      distro_ref: ${{ steps.resolve.outputs.distro_ref }}
+      sstate_mirrors: ${{ steps.resolve.outputs.sstate_mirrors }}
+      hashserve_upstream: ${{ steps.resolve.outputs.hashserve_upstream }}
+      repository_name: ${{ steps.resolve.outputs.repository_name }}
+      extension_id: ${{ steps.resolve.outputs.extension_id }}
+      recipes: ${{ steps.resolve.outputs.recipes }}
+    steps:
+      - name: Validate integration inputs
+        run: |
+          case '${{ inputs.mode }}' in
+            extension|full) ;;
+            *) echo "error: mode must be extension or full" >&2; exit 2 ;;
+          esac
+          case '${{ inputs.suite }}' in
+            smoke|all) ;;
+            *) echo "error: suite must be smoke or all" >&2; exit 2 ;;
+          esac
+          if [ '${{ inputs.mode }}' = 'extension' ] && [ -z '${{ inputs.extension_id }}' ] && [ -z '${{ inputs.recipes }}' ]; then
+            echo "error: extension mode requires extension_id or recipes" >&2
+            exit 2
+          fi
+
+      - name: Identify called actions ref
+        id: meta
+        run: |
+          wf_ref='${{ github.workflow_ref }}'
+          echo "actions_repo=${wf_ref%%/.github/*}" >> "$GITHUB_OUTPUT"
+          echo "actions_ref=${wf_ref#*@}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out onekvm-actions metadata
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ steps.meta.outputs.actions_repo }}
+          ref: ${{ steps.meta.outputs.actions_ref }}
+          path: actions-meta
+          sparse-checkout: |
+            targets.json
+            scripts/resolve-target.py
+          persist-credentials: false
+
+      - name: Resolve target settings
+        id: resolve
+        run: |
+          python3 actions-meta/scripts/resolve-target.py \
+            --registry actions-meta/targets.json \
+            --target-version '${{ inputs.target_version }}' \
+            --machines '["onekvm-qemux86-64"]' \
+            --distro-repo '${{ inputs.distro_repo }}' \
+            --distro-ref '${{ inputs.distro_ref }}' \
+            --sstate-mirrors '${{ inputs.sstate_mirrors }}' \
+            --hashserve-upstream '${{ inputs.hashserve_upstream }}' \
+            --repository-name '${{ inputs.repository_name || github.event.repository.name }}' \
+            --extension-id '${{ inputs.extension_id }}' \
+            --recipes '${{ inputs.recipes }}'
+
+  integration:
+    name: OE x86 integration (${{ inputs.mode }} · ${{ needs.resolve.outputs.target_version }})
+    needs: resolve
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    defaults:
+      run:
+        working-directory: workspace/onekvm-distro
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      ONEKVM_DISABLE_PRIVATE_LAYER: "1"
+      ONEKVM_DISABLE_DEV_REPOS: "1"
+      ONEKVM_SEED_GIT_MIRRORS: "0"
+      ONEKVM_RELEASE_CHANNEL: ${{ needs.resolve.outputs.release_channel }}
+      ONEKVM_SSTATE_MIRRORS: ${{ needs.resolve.outputs.sstate_mirrors }}
+      ONEKVM_BB_HASHSERVE_UPSTREAM: ${{ needs.resolve.outputs.hashserve_upstream }}
+      ONEKVM_DEBUG_WORKTREES: ${{ needs.resolve.outputs.repository_name }}
+    steps:
+      - name: Check runner prerequisites
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          docker info >/dev/null 2>&1 || podman info >/dev/null
+          if [ ! -c /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "error: /dev/kvm is not readable/writable on this runner; use a KVM-enabled runner" >&2
+            exit 1
+          fi
+
+      - name: Check out caller repository
+        uses: actions/checkout@v7
+        with:
+          path: workspace/${{ needs.resolve.outputs.repository_name }}
+          persist-credentials: false
+
+      - name: Check out onekvm-distro
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.resolve.outputs.distro_repo }}
+          ref: ${{ needs.resolve.outputs.distro_ref }}
+          path: workspace/onekvm-distro
+          persist-credentials: false
+
+      - name: Cache base OE layer repositories
+        uses: actions/cache@v6
+        with:
+          path: |
+            workspace/onekvm-distro/.oe/bitbake
+            workspace/onekvm-distro/.oe/openembedded-core
+            workspace/onekvm-distro/.oe/meta-openembedded
+            workspace/onekvm-distro/.oe/meta-rauc
+          key: oe-base-layers-v1-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}
+          restore-keys: |
+            oe-base-layers-v1-
+
+      - name: Run x86 integration test
+        run: |
+          set -euo pipefail
+          if [ '${{ inputs.mode }}' = 'full' ]; then
+            make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 ${{ inputs.suite }}
+          else
+            if [ -n '${{ inputs.recipes }}' ]; then
+              make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build package ${{ needs.resolve.outputs.recipes }}
+            else
+              make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build extension ${{ needs.resolve.outputs.extension_id }}
+            fi
+            if [ -n '${{ inputs.test_command }}' ]; then
+              bash -euo pipefail -c '${{ inputs.test_command }}'
+            else
+              make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 smoke
+            fi
+          fi
+
+      - name: Upload x86 test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: oe-x86-integration-${{ inputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            workspace/onekvm-distro/.oe/test-results/
+            !workspace/onekvm-distro/.oe/test-results/**/*.qcow2
+            !workspace/onekvm-distro/.oe/test-results/**/*.raucb
+          if-no-files-found: ignore

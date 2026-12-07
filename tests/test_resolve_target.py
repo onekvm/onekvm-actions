@@ -1,0 +1,94 @@
+"""Tests for targets.json and scripts/resolve-target.py."""
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/resolve-target.py"
+
+spec = importlib.util.spec_from_file_location("resolve_target", SCRIPT)
+assert spec and spec.loader
+resolve_target = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(resolve_target)
+
+
+class ResolveTargetTests(unittest.TestCase):
+    def test_version_file_matches_default_target(self):
+        version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        registry = resolve_target.load_registry(ROOT / "targets.json")
+        self.assertEqual(version, "0.2.0-preview")
+        self.assertEqual(registry["default_target"], version)
+        self.assertIn(version, registry["targets"])
+
+    def test_default_resolution_uses_preview_target(self):
+        registry = resolve_target.load_registry(ROOT / "targets.json")
+        result = resolve_target.resolve(
+            registry,
+            repository_name="onekvm-extension-tailscale",
+            extension_id="tailscale",
+        )
+        self.assertEqual(result["target_version"], "0.2.0-preview")
+        self.assertEqual(result["system_version"], "0.2.0")
+        self.assertEqual(result["release_channel"], "preview")
+        self.assertEqual(result["distro_repo"], "onekvm/onekvm-distro")
+        self.assertEqual(result["distro_ref"], "main")
+        self.assertEqual(result["recipes"], "onekvm-extension-tailscale")
+        self.assertEqual(len(json.loads(result["machines"])), 5)
+
+    def test_overrides_and_cli_github_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "github_output"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--target-version",
+                    "0.2.0-preview",
+                    "--machines",
+                    '["onekvm-nanokvm","onekvm-nanokvm-pro"]',
+                    "--distro-ref",
+                    "v0.2.0-preview",
+                    "--sstate-mirrors",
+                    "https://sstate.example.com/all",
+                    "--hashserve-upstream",
+                    "hashserv.example.com:8686",
+                    "--repository-name",
+                    "onekvm-extension-samba",
+                    "--recipes",
+                    "onekvm-extension-samba onekvm-samba-runtime",
+                    "--github-output",
+                    str(out),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(proc.returncode, 0)
+            lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
+            self.assertEqual(lines["distro_ref"], "v0.2.0-preview")
+            self.assertEqual(lines["machines"], '["onekvm-nanokvm","onekvm-nanokvm-pro"]')
+            self.assertEqual(lines["sstate_mirrors"], "https://sstate.example.com/all")
+            self.assertEqual(lines["hashserve_upstream"], "hashserv.example.com:8686")
+            self.assertEqual(lines["recipes"], "onekvm-extension-samba onekvm-samba-runtime")
+
+    def test_invalid_inputs_are_rejected(self):
+        registry = resolve_target.load_registry(ROOT / "targets.json")
+        for kwargs, msg in (
+            ({"target_version": "9.9.9"}, "unknown target_version"),
+            ({"machines_json": '["onekvm-unknown"]'}, "unsupported machine"),
+            ({"machines_json": "[]"}, "non-empty JSON array"),
+            ({"distro_repo": "bad repo"}, "invalid distro_repo"),
+            ({"recipes": "bad;recipe"}, "invalid recipe name"),
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaisesRegex(ValueError, msg):
+                    resolve_target.resolve(registry, **kwargs)
+
+
+if __name__ == "__main__":
+    unittest.main()

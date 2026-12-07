@@ -1,0 +1,306 @@
+name: Build extension IPK and signed IPKS
+
+on:
+  workflow_call:
+    inputs:
+      target_version:
+        description: "OneKVM target OS version defined in targets.json (default: 0.2.0-preview)"
+        type: string
+        default: "0.2.0-preview"
+      extension_id:
+        description: "Extension ID registered in onekvm-distro component locks (e.g. tailscale)"
+        type: string
+        default: ""
+      recipes:
+        description: "Optional explicit space-separated BitBake recipe PNs (overrides extension_id)"
+        type: string
+        default: ""
+      root_package:
+        description: "Root package name for .ipks v2 bundle (defaults to first recipe or onekvm-extension-<id>)"
+        type: string
+        default: ""
+      repository_name:
+        description: "Workspace directory name for the caller repository (defaults to caller repo name)"
+        type: string
+        default: ""
+      machines:
+        description: "JSON array of OneKVM machines to build (defaults to target_version's machines)"
+        type: string
+        default: ""
+      distro_repo:
+        description: "Override onekvm-distro GitHub repository (<owner>/<repo>)"
+        type: string
+        default: ""
+      distro_ref:
+        description: "Override onekvm-distro Git ref (branch, tag, or commit)"
+        type: string
+        default: ""
+      sstate_mirrors:
+        description: "Override ONEKVM_SSTATE_MIRRORS (comma/space-separated base URLs)"
+        type: string
+        default: ""
+      hashserve_upstream:
+        description: "Override ONEKVM_BB_HASHSERVE_UPSTREAM"
+        type: string
+        default: ""
+      signing_mode:
+        description: "IPKS v2 signing mode: demo (ephemeral ECDSA P-256 demo key), release (secrets), or none"
+        type: string
+        default: "demo"
+      signing_key_id:
+        description: "Optional GPG key ID/fingerprint when signing_mode is release"
+        type: string
+        default: ""
+      artifact_name_prefix:
+        description: "Prefix for uploaded GitHub Actions artifacts"
+        type: string
+        default: "onekvm-extension"
+      cache_sstate:
+        description: "Use caller-repository GitHub Actions cache for per-machine sstate"
+        type: boolean
+        default: true
+      upload_artifacts:
+        description: "Upload built .ipk and signed .ipks files as workflow artifacts"
+        type: boolean
+        default: true
+    secrets:
+      signing_private_key:
+        description: "ASCII-armored ECDSA P-256 OpenPGP private key (required when signing_mode is release)"
+        required: false
+      signing_passphrase:
+        description: "Optional passphrase for signing_private_key"
+        required: false
+
+jobs:
+  resolve:
+    name: Resolve target (${{ inputs.target_version }})
+    runs-on: ubuntu-24.04
+    outputs:
+      target_version: ${{ steps.resolve.outputs.target_version }}
+      system_version: ${{ steps.resolve.outputs.system_version }}
+      release_channel: ${{ steps.resolve.outputs.release_channel }}
+      distro_repo: ${{ steps.resolve.outputs.distro_repo }}
+      distro_ref: ${{ steps.resolve.outputs.distro_ref }}
+      machines: ${{ steps.resolve.outputs.machines }}
+      sstate_mirrors: ${{ steps.resolve.outputs.sstate_mirrors }}
+      hashserve_upstream: ${{ steps.resolve.outputs.hashserve_upstream }}
+      repository_name: ${{ steps.resolve.outputs.repository_name }}
+      extension_id: ${{ steps.resolve.outputs.extension_id }}
+      recipes: ${{ steps.resolve.outputs.recipes }}
+      actions_repo: ${{ steps.meta.outputs.actions_repo }}
+      actions_ref: ${{ steps.meta.outputs.actions_ref }}
+    steps:
+      - name: Validate signing inputs
+        run: |
+          case '${{ inputs.signing_mode }}' in
+            demo|release|none) ;;
+            *) echo "error: signing_mode must be demo, release, or none" >&2; exit 2 ;;
+          esac
+          if [ -z '${{ inputs.extension_id }}' ] && [ -z '${{ inputs.recipes }}' ]; then
+            echo "error: set extension_id or recipes" >&2
+            exit 2
+          fi
+
+      - name: Identify called actions ref
+        id: meta
+        run: |
+          wf_ref='${{ github.workflow_ref }}'
+          echo "actions_repo=${wf_ref%%/.github/*}" >> "$GITHUB_OUTPUT"
+          echo "actions_ref=${wf_ref#*@}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out onekvm-actions scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ steps.meta.outputs.actions_repo }}
+          ref: ${{ steps.meta.outputs.actions_ref }}
+          path: actions-meta
+          sparse-checkout: |
+            targets.json
+            scripts/resolve-target.py
+          persist-credentials: false
+
+      - name: Resolve target settings
+        id: resolve
+        run: |
+          python3 actions-meta/scripts/resolve-target.py \
+            --registry actions-meta/targets.json \
+            --target-version '${{ inputs.target_version }}' \
+            --machines '${{ inputs.machines }}' \
+            --distro-repo '${{ inputs.distro_repo }}' \
+            --distro-ref '${{ inputs.distro_ref }}' \
+            --sstate-mirrors '${{ inputs.sstate_mirrors }}' \
+            --hashserve-upstream '${{ inputs.hashserve_upstream }}' \
+            --repository-name '${{ inputs.repository_name || github.event.repository.name }}' \
+            --extension-id '${{ inputs.extension_id }}' \
+            --recipes '${{ inputs.recipes }}'
+
+  build:
+    name: Build IPK (${{ matrix.machine }} · ${{ needs.resolve.outputs.target_version }})
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(needs.resolve.outputs.machines) }}
+    defaults:
+      run:
+        working-directory: workspace/onekvm-distro
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      ONEKVM_DISABLE_PRIVATE_LAYER: "1"
+      ONEKVM_DISABLE_DEV_REPOS: "1"
+      ONEKVM_SEED_GIT_MIRRORS: "0"
+      ONEKVM_SSTATE_DAYS: "7"
+      ONEKVM_RELEASE_CHANNEL: ${{ needs.resolve.outputs.release_channel }}
+      ONEKVM_SSTATE_MIRRORS: ${{ needs.resolve.outputs.sstate_mirrors }}
+      ONEKVM_BB_HASHSERVE_UPSTREAM: ${{ needs.resolve.outputs.hashserve_upstream }}
+      ONEKVM_DEBUG_WORKTREES: ${{ needs.resolve.outputs.repository_name }}
+    steps:
+      - name: Free disk space for OpenEmbedded
+        working-directory: ${{ github.workspace }}
+        run: |
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h "$PWD"
+          docker info >/dev/null
+
+      - name: Check out caller extension repository
+        uses: actions/checkout@v7
+        with:
+          path: workspace/${{ needs.resolve.outputs.repository_name }}
+          persist-credentials: false
+
+      - name: Check out onekvm-distro
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.resolve.outputs.distro_repo }}
+          ref: ${{ needs.resolve.outputs.distro_ref }}
+          path: workspace/onekvm-distro
+          persist-credentials: false
+
+      - name: Check out onekvm-actions signing tool
+        if: inputs.signing_mode != 'none'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.resolve.outputs.actions_repo }}
+          ref: ${{ needs.resolve.outputs.actions_ref }}
+          path: actions-meta
+          sparse-checkout: |
+            scripts/sign-ipks.py
+          persist-credentials: false
+
+      - name: Cache base OE layer repositories
+        uses: actions/cache@v6
+        with:
+          path: |
+            workspace/onekvm-distro/.oe/bitbake
+            workspace/onekvm-distro/.oe/openembedded-core
+            workspace/onekvm-distro/.oe/meta-openembedded
+            workspace/onekvm-distro/.oe/meta-rauc
+          key: oe-base-layers-v1-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}
+          restore-keys: |
+            oe-base-layers-v1-
+
+      - name: Restore per-machine sstate cache
+        id: sstate-cache
+        if: inputs.cache_sstate
+        uses: actions/cache/restore@v6
+        with:
+          path: workspace/onekvm-distro/.oe/sstate-cache
+          key: ext-sstate-v1-${{ matrix.machine }}-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}-${{ github.sha }}
+          restore-keys: |
+            ext-sstate-v1-${{ matrix.machine }}-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}-
+            ext-sstate-v1-${{ matrix.machine }}-
+
+      - name: Build extension IPKs
+        run: |
+          set -euo pipefail
+          if [ -n '${{ inputs.recipes }}' ]; then
+            make CONF= ONEKVM_MACHINE=${{ matrix.machine }} build package ${{ needs.resolve.outputs.recipes }}
+          else
+            make CONF= ONEKVM_MACHINE=${{ matrix.machine }} build extension ${{ needs.resolve.outputs.extension_id }}
+          fi
+
+      - name: Collect built IPKs
+        id: collect
+        run: |
+          set -euo pipefail
+          config=$(make CONF= ONEKVM_MACHINE=${{ matrix.machine }} config show)
+          build_dir=$(printf '%s\n' "$config" | sed -n 's/^KAS_BUILD_DIR=//p')
+          ipk_root=".oe/${build_dir#/work/}/tmp/deploy/ipk"
+          stage="${{ github.workspace }}/staged/${{ matrix.machine }}"
+          mkdir -p "$stage"
+          for pn in ${{ needs.resolve.outputs.recipes }}; do
+            find "$ipk_root" -type f -name "${pn}_*.ipk" \
+              ! -name "*-dbg_*.ipk" ! -name "*-dev_*.ipk" ! -name "*-src_*.ipk" ! -name "*-doc_*.ipk" \
+              -exec cp -v -- {} "$stage/" \;
+          done
+          shopt -s nullglob
+          files=("$stage"/*.ipk)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "error: no IPK files found for recipes (${{ needs.resolve.outputs.recipes }}) under $ipk_root" >&2
+            exit 1
+          fi
+          (cd "$stage" && sha256sum *.ipk > SHA256SUMS)
+          root_pkg='${{ inputs.root_package }}'
+          if [ -z "$root_pkg" ]; then
+            root_pkg=$(printf '%s' '${{ needs.resolve.outputs.recipes }}' | awk '{ print $1 }')
+          fi
+          echo "stage=$stage" >> "$GITHUB_OUTPUT"
+          echo "root_pkg=$root_pkg" >> "$GITHUB_OUTPUT"
+
+      - name: Sign and verify .ipks v2 bundle
+        if: inputs.signing_mode != 'none'
+        working-directory: ${{ github.workspace }}
+        env:
+          ONEKVM_SIGNING_PRIVATE_KEY: ${{ secrets.signing_private_key }}
+          ONEKVM_SIGNING_PASSPHRASE: ${{ secrets.signing_passphrase }}
+        run: |
+          set -euo pipefail
+          stage="${{ steps.collect.outputs.stage }}"
+          root_pkg="${{ steps.collect.outputs.root_pkg }}"
+          suffix=""
+          pub_name="publisher-public.asc"
+          if [ '${{ inputs.signing_mode }}' = 'demo' ]; then
+            suffix=".demo"
+            pub_name="demo-publisher-public.asc"
+          fi
+          bundle="$stage/${root_pkg}-${{ matrix.machine }}-${{ needs.resolve.outputs.target_version }}${suffix}.ipks"
+          pub_key="$stage/$pub_name"
+          python3 actions-meta/scripts/sign-ipks.py pack \
+            --root "$root_pkg" \
+            --output "$bundle" \
+            --signing-mode '${{ inputs.signing_mode }}' \
+            --key-id '${{ inputs.signing_key_id }}' \
+            --export-public-key "$pub_key" \
+            "$stage"/*.ipk
+          verify_json=$(python3 actions-meta/scripts/sign-ipks.py verify \
+            --bundle "$bundle" \
+            --public-key "$pub_key")
+          printf '%s\n' "$verify_json"
+          {
+            echo "### IPKS v2 Signing (${{ matrix.machine }} · \`${{ inputs.signing_mode }}\`)"
+            echo ""
+            echo "- Bundle: \`$(basename "$bundle")\`"
+            echo "- Target version: \`${{ needs.resolve.outputs.target_version }}\`"
+            echo "- Algorithm: \`ECDSA-P256 / SHA-256\`"
+            echo '```json'
+            printf '%s\n' "$verify_json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save per-machine sstate cache
+        if: inputs.cache_sstate && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.sstate-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: workspace/onekvm-distro/.oe/sstate-cache
+          key: ${{ steps.sstate-cache.outputs.cache-primary-key }}
+
+      - name: Upload built extension artifacts
+        if: inputs.upload_artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_name_prefix }}-${{ matrix.machine }}-${{ needs.resolve.outputs.target_version }}
+          path: ${{ steps.collect.outputs.stage }}
+          if-no-files-found: error
+          compression-level: 0

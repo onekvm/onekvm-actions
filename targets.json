@@ -1,0 +1,21 @@
+{
+  "default_target": "0.2.0-preview",
+  "targets": {
+    "0.2.0-preview": {
+      "status": "preview",
+      "system_version": "0.2.0",
+      "release_channel": "preview",
+      "distro_repo": "onekvm/onekvm-distro",
+      "distro_ref": "main",
+      "machines": [
+        "onekvm-nanokvm",
+        "onekvm-nanokvm-pro",
+        "onekvm-nanokvm-go",
+        "onekvm-picokvm",
+        "onekvm-qemux86-64"
+      ],
+      "default_sstate_mirrors": "",
+      "default_hashserve_upstream": ""
+    }
+  }
+}

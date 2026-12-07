@@ -1,0 +1,111 @@
+name: IPKS v2 signing demo
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signing-demo:
+    name: Demonstrate ECDSA P-256 .ipks v2 signing and verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out onekvm-actions
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build sample IPK fixture
+        run: |
+          set -euo pipefail
+          mkdir -p demo/in demo/out
+          printf '2.0\n' > demo/in/debian-binary
+          mkdir -p demo/in/control-dir demo/in/data-dir/data/onekvm/apps/demo-ext/0.2.0
+          cat > demo/in/control-dir/control <<'EOF'
+          Package: onekvm-extension-demo
+          Version: 0.2.0-r0
+          Architecture: all
+          Description: OneKVM signing demonstration fixture
+          EOF
+          printf '{"id":"demo-ext","version":"0.2.0"}\n' \
+            > demo/in/data-dir/data/onekvm/apps/demo-ext/0.2.0/manifest.json
+          tar -C demo/in/control-dir -czf demo/in/control.tar.gz ./control
+          tar -C demo/in/data-dir -czf demo/in/data.tar.gz ./data
+          (cd demo/in && ar rcs ../out/onekvm-extension-demo_0.2.0-r0_all.ipk debian-binary control.tar.gz data.tar.gz)
+
+      - name: Sign sample IPK into .ipks v2 bundle (ephemeral ECDSA P-256 key)
+        id: sign
+        run: |
+          set -euo pipefail
+          python3 scripts/sign-ipks.py pack \
+            --root onekvm-extension-demo \
+            --output demo/out/onekvm-extension-demo-0.2.0-preview.demo.ipks \
+            --signing-mode demo \
+            --export-public-key demo/out/demo-publisher-public.asc \
+            demo/out/onekvm-extension-demo_0.2.0-r0_all.ipk \
+            | tee demo/out/pack-result.json
+
+      - name: Verify signed .ipks v2 bundle
+        run: |
+          set -euo pipefail
+          python3 scripts/sign-ipks.py verify \
+            --bundle demo/out/onekvm-extension-demo-0.2.0-preview.demo.ipks \
+            --public-key demo/out/demo-publisher-public.asc \
+            | tee demo/out/verify-result.json
+
+      - name: Confirm tampered payload is rejected
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import io, subprocess, sys, tarfile
+          from pathlib import Path
+
+          src = Path("demo/out/onekvm-extension-demo-0.2.0-preview.demo.ipks")
+          tampered = Path("demo/out/tampered.ipks")
+          with tarfile.open(src, "r:gz") as zin, tarfile.open(tampered, "w:gz", format=tarfile.USTAR_FORMAT) as zout:
+              for member in zin.getmembers():
+                  data = zin.extractfile(member).read() if member.isfile() else b""
+                  if member.name.endswith(".ipk"):
+                      data = data + b"\x00"
+                      member.size = len(data)
+                  zout.addfile(member, io.BytesIO(data) if member.isfile() else None)
+          proc = subprocess.run(
+              [sys.executable, "scripts/sign-ipks.py", "verify",
+               "--bundle", str(tampered),
+               "--public-key", "demo/out/demo-publisher-public.asc"],
+              capture_output=True, text=True,
+          )
+          assert proc.returncode != 0, "tampered bundle unexpectedly passed verification"
+          assert "SHA-256 mismatch" in proc.stderr, proc.stderr
+          print("Tamper check passed (rejected as expected):", proc.stderr.strip())
+          PY
+
+      - name: Publish signing demo summary
+        run: |
+          {
+            echo "### OneKVM `.ipks` v2 Signing Demo (\`$(cat VERSION)\`)"
+            echo ""
+            echo "1. Generated an ephemeral **ECDSA P-256 (`nistp256`)** OpenPGP key."
+            echo "2. Signed \`bundle.json\` with **SHA-256** into \`bundle.json.asc\` and packed strict-order \`.ipks\` v2 archive."
+            echo "3. Verified signature (\`VALIDSIG\`, algo 19 / SHA-256) and payload SHA-256 digests."
+            echo "4. Confirmed modified payload bytes are rejected."
+            echo ""
+            echo '```json'
+            cat demo/out/verify-result.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload demo signed bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: ipks-v2-signing-demo
+          path: |
+            demo/out/onekvm-extension-demo-0.2.0-preview.demo.ipks
+            demo/out/demo-publisher-public.asc
+            demo/out/verify-result.json
+          if-no-files-found: error

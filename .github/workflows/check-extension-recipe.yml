@@ -1,0 +1,146 @@
+name: Check extension OE recipe
+
+on:
+  workflow_call:
+    inputs:
+      target_version:
+        description: "OneKVM target OS version defined in targets.json (default: 0.2.0-preview)"
+        type: string
+        default: "0.2.0-preview"
+      extension_id:
+        description: "Extension ID (used to derive default recipe name onekvm-extension-<id>)"
+        type: string
+        default: ""
+      recipes:
+        description: "Space-separated BitBake recipe PNs to validate (defaults to onekvm-extension-<extension_id>)"
+        type: string
+        default: ""
+      repository_name:
+        description: "Workspace directory name for the caller repository (defaults to caller repo name)"
+        type: string
+        default: ""
+      machines:
+        description: "JSON array of OneKVM machines to check (defaults to target_version's machines)"
+        type: string
+        default: ""
+      distro_repo:
+        description: "Override onekvm-distro GitHub repository (<owner>/<repo>)"
+        type: string
+        default: ""
+      distro_ref:
+        description: "Override onekvm-distro Git ref (branch, tag, or commit)"
+        type: string
+        default: ""
+      sstate_mirrors:
+        description: "Override ONEKVM_SSTATE_MIRRORS"
+        type: string
+        default: ""
+
+jobs:
+  resolve:
+    name: Resolve target (${{ inputs.target_version }})
+    runs-on: ubuntu-24.04
+    outputs:
+      target_version: ${{ steps.resolve.outputs.target_version }}
+      system_version: ${{ steps.resolve.outputs.system_version }}
+      release_channel: ${{ steps.resolve.outputs.release_channel }}
+      distro_repo: ${{ steps.resolve.outputs.distro_repo }}
+      distro_ref: ${{ steps.resolve.outputs.distro_ref }}
+      machines: ${{ steps.resolve.outputs.machines }}
+      sstate_mirrors: ${{ steps.resolve.outputs.sstate_mirrors }}
+      repository_name: ${{ steps.resolve.outputs.repository_name }}
+      recipes: ${{ steps.resolve.outputs.recipes }}
+      actions_repo: ${{ steps.meta.outputs.actions_repo }}
+      actions_ref: ${{ steps.meta.outputs.actions_ref }}
+    steps:
+      - name: Identify called actions ref
+        id: meta
+        run: |
+          wf_ref='${{ github.workflow_ref }}'
+          echo "actions_repo=${wf_ref%%/.github/*}" >> "$GITHUB_OUTPUT"
+          echo "actions_ref=${wf_ref#*@}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out onekvm-actions metadata
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ steps.meta.outputs.actions_repo }}
+          ref: ${{ steps.meta.outputs.actions_ref }}
+          path: actions-meta
+          sparse-checkout: |
+            targets.json
+            scripts/resolve-target.py
+          persist-credentials: false
+
+      - name: Resolve target settings
+        id: resolve
+        run: |
+          python3 actions-meta/scripts/resolve-target.py \
+            --registry actions-meta/targets.json \
+            --target-version '${{ inputs.target_version }}' \
+            --machines '${{ inputs.machines }}' \
+            --distro-repo '${{ inputs.distro_repo }}' \
+            --distro-ref '${{ inputs.distro_ref }}' \
+            --sstate-mirrors '${{ inputs.sstate_mirrors }}' \
+            --repository-name '${{ inputs.repository_name || github.event.repository.name }}' \
+            --extension-id '${{ inputs.extension_id }}' \
+            --recipes '${{ inputs.recipes }}'
+
+  check:
+    name: Check recipe (${{ matrix.machine }} · ${{ needs.resolve.outputs.target_version }})
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(needs.resolve.outputs.machines) }}
+    defaults:
+      run:
+        working-directory: workspace/onekvm-distro
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      ONEKVM_DISABLE_PRIVATE_LAYER: "1"
+      ONEKVM_DISABLE_DEV_REPOS: "1"
+      ONEKVM_SEED_GIT_MIRRORS: "0"
+      ONEKVM_RELEASE_CHANNEL: ${{ needs.resolve.outputs.release_channel }}
+      ONEKVM_SSTATE_MIRRORS: ${{ needs.resolve.outputs.sstate_mirrors }}
+      ONEKVM_DEBUG_WORKTREES: ${{ needs.resolve.outputs.repository_name }}
+      ONEKVM_COMPONENT_TARGETS: ${{ needs.resolve.outputs.recipes }}
+    steps:
+      - name: Check out caller extension repository
+        uses: actions/checkout@v7
+        with:
+          path: workspace/${{ needs.resolve.outputs.repository_name }}
+          persist-credentials: false
+
+      - name: Check out onekvm-distro
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.resolve.outputs.distro_repo }}
+          ref: ${{ needs.resolve.outputs.distro_ref }}
+          path: workspace/onekvm-distro
+          persist-credentials: false
+
+      - name: Cache base OE layer repositories
+        uses: actions/cache@v6
+        with:
+          path: |
+            workspace/onekvm-distro/.oe/bitbake
+            workspace/onekvm-distro/.oe/openembedded-core
+            workspace/onekvm-distro/.oe/meta-openembedded
+            workspace/onekvm-distro/.oe/meta-rauc
+          key: oe-base-layers-v1-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}
+          restore-keys: |
+            oe-base-layers-v1-
+
+      - name: Parse recipes and dry-run extension task graph
+        run: |
+          set -euo pipefail
+          make CONF= ONEKVM_MACHINE=${{ matrix.machine }} check machine
+          if [ -n "$ONEKVM_COMPONENT_TARGETS" ]; then
+            config=$(make CONF= ONEKVM_MACHINE=${{ matrix.machine }} config show)
+            kas_config=$(printf '%s\n' "$config" | sed -n 's/^KAS_CONFIG=//p')
+            kas_build_dir=$(printf '%s\n' "$config" | sed -n 's/^KAS_BUILD_DIR=//p')
+            ONEKVM_MACHINE=${{ matrix.machine }} KAS_BUILD_DIR="$kas_build_dir" \
+              ./scripts/kas.sh shell "$kas_config" -c "bitbake -n $ONEKVM_COMPONENT_TARGETS"
+          fi
