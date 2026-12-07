@@ -90,7 +90,7 @@ jobs:
           {
             echo "### OneKVM \`.ipks\` v2 Signing Demo (\`$(cat VERSION)\`)"
             echo ""
-            echo '1. Generated an ephemeral **ECDSA P-256 (`nistp256`)** OpenPGP key.'
+            echo "1. Generated an ephemeral **ECDSA P-256 (\`nistp256\`)** OpenPGP key."
             echo "2. Signed \`bundle.json\` with **SHA-256** into \`bundle.json.asc\` and packed strict-order \`.ipks\` v2 archive."
             echo "3. Verified signature (\`VALIDSIG\`, algo 19 / SHA-256) and payload SHA-256 digests."
             echo "4. Confirmed modified payload bytes are rejected."
