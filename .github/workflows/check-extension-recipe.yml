@@ -19,8 +19,16 @@ on:
         description: "Workspace directory name for the caller repository (defaults to caller repo name)"
         type: string
         default: ""
+      scope:
+        description: "Check granularity: arch (default, one check per CPU architecture), all (single allarch check), or machine (one check per machine)"
+        type: string
+        default: ""
+      architectures:
+        description: "JSON array of CPU package architectures to check when scope is arch"
+        type: string
+        default: ""
       machines:
-        description: "JSON array of OneKVM machines to check (defaults to target_version's machines)"
+        description: "JSON array of OneKVM machines to check (implies scope=machine when scope is omitted)"
         type: string
         default: ""
       distro_repo:
@@ -46,7 +54,9 @@ jobs:
       release_channel: ${{ steps.resolve.outputs.release_channel }}
       distro_repo: ${{ steps.resolve.outputs.distro_repo }}
       distro_ref: ${{ steps.resolve.outputs.distro_ref }}
+      scope: ${{ steps.resolve.outputs.scope }}
       machines: ${{ steps.resolve.outputs.machines }}
+      build_targets: ${{ steps.resolve.outputs.build_targets }}
       sstate_mirrors: ${{ steps.resolve.outputs.sstate_mirrors }}
       repository_name: ${{ steps.resolve.outputs.repository_name }}
       recipes: ${{ steps.resolve.outputs.recipes }}
@@ -68,6 +78,8 @@ jobs:
           python3 actions-meta/scripts/resolve-target.py \
             --registry actions-meta/targets.json \
             --target-version '${{ inputs.target_version }}' \
+            --scope '${{ inputs.scope }}' \
+            --architectures '${{ inputs.architectures }}' \
             --machines '${{ inputs.machines }}' \
             --distro-repo '${{ inputs.distro_repo }}' \
             --distro-ref '${{ inputs.distro_ref }}' \
@@ -77,14 +89,14 @@ jobs:
             --recipes '${{ inputs.recipes }}'
 
   check:
-    name: Check recipe (${{ matrix.machine }} · ${{ needs.resolve.outputs.target_version }})
+    name: Check recipe (${{ matrix.id }} · ${{ needs.resolve.outputs.target_version }})
     needs: resolve
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        machine: ${{ fromJSON(needs.resolve.outputs.machines) }}
+        include: ${{ fromJSON(needs.resolve.outputs.build_targets) }}
     defaults:
       run:
         working-directory: workspace/onekvm-distro

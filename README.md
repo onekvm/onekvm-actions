@@ -18,7 +18,7 @@ Reusable GitHub Actions workflows and signing tools for OneKVM extension and com
 
 ## Quick usage in an extension repository
 
-### 1. PR recipe check + IPK build (with demo `.ipks` v2 signing)
+### 1. PR & tag IPK build (with `.ipks` v2 signing)
 
 ```yaml
 name: Extension CI
@@ -26,19 +26,17 @@ name: Extension CI
 on:
   pull_request:
   push:
-    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  check:
-    uses: onekvm/onekvm-actions/.github/workflows/check-extension-recipe.yml@v0.2-preview
-    with:
-      target_version: 0.2.0-preview
-      extension_id: tailscale
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+jobs:
   build:
     uses: onekvm/onekvm-actions/.github/workflows/build-extension.yml@v0.2-preview
     with:

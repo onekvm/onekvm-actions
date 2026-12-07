@@ -30,5 +30,20 @@ jobs:
             end
           '
 
+      - name: Run actionlint
+        run: |
+          set -euo pipefail
+          archive=/tmp/actionlint.tar.gz
+          curl -fsSL -o "$archive" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          printf '%s  %s\n' \
+            '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' \
+            "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C /tmp actionlint
+          # actionlint v1.7.12 does not yet model GitHub's reusable-workflow
+          # job.workflow_repository / job.workflow_sha context fields.
+          /tmp/actionlint -color \
+            -ignore 'property "workflow_(repository|sha)" is not defined in object type'
+
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v

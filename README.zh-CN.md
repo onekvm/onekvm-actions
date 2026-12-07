@@ -18,7 +18,7 @@
 
 ## 在扩展仓库中快速使用
 
-### 1. PR 配方检查 + 多机型 IPK 构建与 `.ipks` v2 签名
+### 1. PR 与版本标签 IPK 构建与 `.ipks` v2 签名
 
 ```yaml
 name: Extension CI
@@ -26,19 +26,17 @@ name: Extension CI
 on:
   pull_request:
   push:
-    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  check:
-    uses: onekvm/onekvm-actions/.github/workflows/check-extension-recipe.yml@v0.2-preview
-    with:
-      target_version: 0.2.0-preview
-      extension_id: tailscale
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+jobs:
   build:
     uses: onekvm/onekvm-actions/.github/workflows/build-extension.yml@v0.2-preview
     with:
