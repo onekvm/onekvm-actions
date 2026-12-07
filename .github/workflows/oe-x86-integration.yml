@@ -62,7 +62,7 @@ on:
       timeout_minutes:
         description: "Job timeout in minutes"
         type: number
-        default: 180
+        default: 350
 
 jobs:
   resolve:
@@ -150,6 +150,7 @@ jobs:
       ONEKVM_DISABLE_DEV_REPOS: "1"
       ONEKVM_SEED_GIT_MIRRORS: "0"
       ONEKVM_SSTATE_DAYS: "7"
+      ONEKVM_BB_PRESSURE_MAX_MEMORY: "0"
       ONEKVM_RELEASE_CHANNEL: ${{ needs.resolve.outputs.release_channel }}
       ONEKVM_SSTATE_MIRRORS: ${{ needs.resolve.outputs.sstate_mirrors }}
       ONEKVM_BB_HASHSERVE_UPSTREAM: ${{ needs.resolve.outputs.hashserve_upstream }}
@@ -159,8 +160,16 @@ jobs:
         if: runner.environment == 'github-hosted'
         working-directory: ${{ github.workspace }}
         run: |
-          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h "$PWD"
+
+      - name: Enable KVM access
+        if: runner.environment == 'github-hosted'
+        working-directory: ${{ github.workspace }}
+        run: |
+          if [ -c /dev/kvm ]; then
+            sudo chmod a+rw /dev/kvm
+          fi
 
       - name: Check runner prerequisites
         working-directory: ${{ github.workspace }}
@@ -209,6 +218,10 @@ jobs:
             oe-x86-sstate-v1-onekvm-qemux86-64-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}-
             oe-x86-sstate-v1-onekvm-qemux86-64-
 
+      - name: Build x86 QEMU image and update bundle
+        if: inputs.mode == 'extension' && inputs.build_image
+        run: make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build image
+
       - name: Build x86 extension IPKs and feed metadata
         if: inputs.mode == 'extension'
         env:
@@ -223,10 +236,6 @@ jobs:
           else
             make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 -- build extension "$EXTENSION_ID" onekvm-feed-metadata
           fi
-
-      - name: Build x86 QEMU image and update bundle
-        if: inputs.mode == 'extension' && inputs.build_image
-        run: make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 build image
 
       - name: Run x86 integration test
         env:
@@ -243,8 +252,18 @@ jobs:
             make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 smoke
           fi
 
+      - name: Check for sstate cache files
+        id: sstate-ready
+        if: always() && inputs.cache_sstate && steps.sstate-cache.outputs.cache-hit != 'true' && steps.sstate-cache.outputs.cache-primary-key != ''
+        working-directory: ${{ github.workspace }}
+        run: |
+          cache=workspace/onekvm-distro/.oe/sstate-cache
+          if [ -d "$cache" ] && [ -n "$(find "$cache" -type f -size +0c -print -quit)" ]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Save per-machine sstate cache
-        if: inputs.cache_sstate && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.sstate-cache.outputs.cache-hit != 'true'
+        if: always() && steps.sstate-ready.outputs.ready == 'true'
         uses: actions/cache/save@v6
         with:
           path: workspace/onekvm-distro/.oe/sstate-cache

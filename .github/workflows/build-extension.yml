@@ -129,7 +129,7 @@ jobs:
     name: Build IPK (${{ matrix.machine }} · ${{ needs.resolve.outputs.target_version }})
     needs: resolve
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -143,6 +143,7 @@ jobs:
       ONEKVM_DISABLE_DEV_REPOS: "1"
       ONEKVM_SEED_GIT_MIRRORS: "0"
       ONEKVM_SSTATE_DAYS: "7"
+      ONEKVM_BB_PRESSURE_MAX_MEMORY: "0"
       ONEKVM_RELEASE_CHANNEL: ${{ needs.resolve.outputs.release_channel }}
       ONEKVM_SSTATE_MIRRORS: ${{ needs.resolve.outputs.sstate_mirrors }}
       ONEKVM_BB_HASHSERVE_UPSTREAM: ${{ needs.resolve.outputs.hashserve_upstream }}
@@ -151,7 +152,7 @@ jobs:
       - name: Free disk space for OpenEmbedded
         working-directory: ${{ github.workspace }}
         run: |
-          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h "$PWD"
           docker info >/dev/null
 

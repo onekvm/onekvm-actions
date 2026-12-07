@@ -69,8 +69,8 @@ jobs:
 
 | 输入 | 默认值 | 作用 |
 | --- | --- | --- |
-| `cache_sstate` | `true` | 恢复调用方仓库的 `onekvm-qemux86-64` sstate 缓存，在推送或手动触发的运行成功后保存。 |
-| `build_image` | `true` | 扩展模式先构建扩展和 `onekvm-feed-metadata` 的 IPK，再构建 QEMU 镜像和更新包。测试只需 IPK 或 runner 已有测试所需的镜像产物时，可设为 `false`。 |
+| `cache_sstate` | `true` | 恢复调用方仓库的 `onekvm-qemux86-64` sstate 缓存。缓存未命中时，只要缓存非空就保存，即使构建或测试失败。 |
+| `build_image` | `true` | 扩展模式先构建 QEMU 镜像和更新包，再构建扩展和 `onekvm-feed-metadata` 的 IPK。测试只需 IPK 或 runner 已有测试所需的镜像产物时，可设为 `false`。 |
 
 扩展模式下，`test_command` 在 `workspace/onekvm-distro` 中运行，环境变量为 `ONEKVM_MACHINE=onekvm-qemux86-64` 和 `KAS_BUILD_DIR=/work/build-qemux86-64`。省略 `test_command` 将运行 `make test x86 smoke`，需要镜像和更新包。
 
