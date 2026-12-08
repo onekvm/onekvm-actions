@@ -13,6 +13,7 @@
 | --- | --- |
 | `.github/workflows/check-extension-recipe.yml` | 多机型快速配方解析（`bitbake -p`）与任务依赖图干跑（`bitbake -n`） |
 | `.github/workflows/build-extension.yml` | 按 CPU 架构（默认）、`allarch` 或机型构建 `.ipk`，打包并签名校验 `.ipks` v2（支持 `demo` / `release` / `none`）并上传产物 |
+| `.github/workflows/publish-extension-release.yml` | 汇总各架构 `.ipk` / `.ipks` 产物，生成经校验的 `release-manifest.json` 与 `SHA256SUMS.txt` 并在 `v*` tag 自动发布 GitHub Release |
 | `.github/workflows/oe-x86-integration.yml` | 运行 `onekvm-qemux86-64` 扩展或完整 QEMU/KVM 集成测试 |
 | `.github/workflows/signing-demo.yml` | 独立 10 秒演示：ECDSA P-256 `.ipks` v2 签名、验签与载荷篡改拦截 |
 
@@ -49,6 +50,17 @@ jobs:
     secrets:
       signing_private_key: ${{ secrets.ONEKVM_SIGNING_PRIVATE_KEY }}
       signing_passphrase: ${{ secrets.ONEKVM_SIGNING_PASSPHRASE }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    permissions:
+      contents: write
+      actions: read
+    uses: onekvm/onekvm-actions/.github/workflows/publish-extension-release.yml@v0.2-preview
+    with:
+      extension_id: tailscale
+      target_version: 0.2.0-preview
 ```
 
 ### 2. 运行 OE x86_64 集成测试（需要支持 `/dev/kvm` 的 runner）

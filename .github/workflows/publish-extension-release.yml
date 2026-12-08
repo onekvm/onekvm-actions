@@ -1,0 +1,99 @@
+name: Publish extension GitHub Release
+
+on:
+  workflow_call:
+    inputs:
+      extension_id:
+        description: "Extension ID (e.g. tailscale, netbird)"
+        type: string
+        required: true
+      target_version:
+        description: "OneKVM target OS version (default: 0.2.0-preview)"
+        type: string
+        default: "0.2.0-preview"
+      scope:
+        description: "Build scope matching build-extension.yml: arch, all, or machine"
+        type: string
+        default: "arch"
+      artifact_name_prefix:
+        description: "Artifact prefix matching build-extension.yml"
+        type: string
+        default: "onekvm-extension"
+      tag:
+        description: "Release tag name (defaults to github.ref_name)"
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark the GitHub Release as a pre-release"
+        type: boolean
+        default: false
+      draft:
+        description: "Create the GitHub Release as a draft"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    name: Publish Release (${{ inputs.extension_id }} · ${{ inputs.target_version }})
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out onekvm-actions scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: actions-meta
+          sparse-checkout: |
+            scripts/build-release-manifest.py
+          persist-credentials: false
+
+      - name: Download built extension artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.artifact_name_prefix }}-*-${{ inputs.target_version }}
+          path: artifacts
+
+      - name: Aggregate release assets and manifest
+        env:
+          EXTENSION_ID: ${{ inputs.extension_id }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          SCOPE: ${{ inputs.scope }}
+          ARTIFACT_PREFIX: ${{ inputs.artifact_name_prefix }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 actions-meta/scripts/build-release-manifest.py \
+            --artifacts-dir artifacts \
+            --output-dir release-assets \
+            --extension-id "$EXTENSION_ID" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --tag "$RELEASE_TAG" \
+            --commit "${GITHUB_SHA}" \
+            --target-version "$TARGET_VERSION" \
+            --scope "$SCOPE" \
+            --artifact-prefix "$ARTIFACT_PREFIX"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          else
+            flags=(--generate-notes --target "${GITHUB_SHA}")
+            if [ "$PRERELEASE" = "true" ]; then
+              flags+=(--prerelease)
+            fi
+            if [ "$DRAFT" = "true" ]; then
+              flags+=(--draft)
+            fi
+            gh release create "$RELEASE_TAG" "${flags[@]}" release-assets/*
+          fi

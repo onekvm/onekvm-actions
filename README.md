@@ -13,6 +13,7 @@ Reusable GitHub Actions workflows and signing tools for OneKVM extension and com
 | --- | --- |
 | `.github/workflows/check-extension-recipe.yml` | Fast multi-machine OE recipe parse (`bitbake -p`) and task-graph dry-run (`bitbake -n`) |
 | `.github/workflows/build-extension.yml` | Build per-architecture (default), `allarch`, or per-machine `.ipk` packages, pack/sign `.ipks` v2 bundles (`demo` / `release` / `none`), and upload artifacts |
+| `.github/workflows/publish-extension-release.yml` | Aggregate per-target `.ipk` / `.ipks` artifacts into a verified `release-manifest.json` + `SHA256SUMS.txt` and publish a GitHub Release on `v*` tags |
 | `.github/workflows/oe-x86-integration.yml` | Run `onekvm-qemux86-64` extension or full QEMU/KVM integration tests |
 | `.github/workflows/signing-demo.yml` | Standalone 10-second demonstration of ECDSA P-256 `.ipks` v2 signing, verification, and tamper rejection |
 
@@ -49,6 +50,17 @@ jobs:
     secrets:
       signing_private_key: ${{ secrets.ONEKVM_SIGNING_PRIVATE_KEY }}
       signing_passphrase: ${{ secrets.ONEKVM_SIGNING_PASSPHRASE }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    permissions:
+      contents: write
+      actions: read
+    uses: onekvm/onekvm-actions/.github/workflows/publish-extension-release.yml@v0.2-preview
+    with:
+      extension_id: tailscale
+      target_version: 0.2.0-preview
 ```
 
 ### 2. Run OE x86_64 integration tests (on a KVM-enabled runner)
