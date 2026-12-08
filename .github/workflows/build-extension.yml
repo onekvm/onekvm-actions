@@ -8,7 +8,7 @@ on:
         type: string
         default: "0.2.0-preview"
       extension_id:
-        description: "Extension ID registered in onekvm-distro component locks (e.g. tailscale)"
+        description: "Extension ID (e.g. tailscale). Debug builds resolve IDs through onekvm-distro component locks"
         type: string
         default: ""
       recipes:
@@ -164,7 +164,8 @@ jobs:
       ONEKVM_SSTATE_MIRRORS: ${{ needs.resolve.outputs.sstate_mirrors }}
       ONEKVM_BB_HASHSERVE_UPSTREAM: ${{ needs.resolve.outputs.hashserve_upstream }}
       ONEKVM_CLEAN_RELEASE_BUILD: ${{ (inputs.signing_mode == 'release' || inputs.release_build) && '1' || '0' }}
-      ONEKVM_DEBUG_WORKTREES: ${{ (inputs.signing_mode == 'release' || inputs.release_build) && '' || needs.resolve.outputs.repository_name }}
+      ONEKVM_DEBUG_WORKTREES: ${{ inputs.signing_mode != 'release' && !inputs.release_build && needs.resolve.outputs.repository_name || '' }}
+      ONEKVM_RELEASE_WORKTREES: ${{ (inputs.signing_mode == 'release' || inputs.release_build) && needs.resolve.outputs.repository_name || '' }}
     steps:
       - name: Free disk space for OpenEmbedded
         working-directory: ${{ github.workspace }}
@@ -177,7 +178,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: workspace/${{ needs.resolve.outputs.repository_name }}
-          fetch-depth: ${{ (inputs.signing_mode == 'release' || inputs.release_build) && 0 || 1 }}
+          fetch-depth: ${{ (inputs.signing_mode == 'release' || inputs.release_build) && '0' || '1' }}
           persist-credentials: false
 
       - name: Check out onekvm-distro
@@ -189,15 +190,13 @@ jobs:
           persist-credentials: false
 
       - name: Check out onekvm-actions tools
-        if: inputs.signing_mode != 'none' || inputs.release_build
+        if: inputs.signing_mode != 'none'
         uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: actions-meta
-          sparse-checkout: |
-            scripts/sign-ipks.py
-            scripts/pin-component-lock.py
+          sparse-checkout: scripts/sign-ipks.py
           persist-credentials: false
 
       - name: Cache base OE layer repositories
@@ -228,31 +227,10 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: touch /tmp/sstate-start-marker
 
-      - name: Pin extension commit for clean release build
-        if: inputs.signing_mode == 'release' || inputs.release_build
-        env:
-          REPO_NAME: ${{ needs.resolve.outputs.repository_name }}
-          EXT_ID: ${{ needs.resolve.outputs.extension_id }}
-          RECIPES: ${{ needs.resolve.outputs.recipes }}
-        run: |
-          set -euo pipefail
-          ext_commit=$(git -C "../$REPO_NAME" rev-parse HEAD)
-          ext_key="$EXT_ID"
-          if [ -z "$ext_key" ]; then
-            ext_key=$(printf '%s' "$REPO_NAME" | sed 's/^onekvm-extension-//' | tr '[:upper:]_' '[:lower:]-')
-          fi
-          python3 "${{ github.workspace }}/actions-meta/scripts/pin-component-lock.py" \
-            --lock-file kas/components-extensions.lock \
-            --key "$ext_key" \
-            --repo-name "$REPO_NAME" \
-            --commit "$ext_commit" \
-            --recipes "$RECIPES"
-          grep -E "^${ext_key}\|" kas/components-extensions.lock
-
       - name: Build extension IPKs
         run: |
           set -euo pipefail
-          if [ -n '${{ inputs.recipes }}' ]; then
+          if [ "$ONEKVM_CLEAN_RELEASE_BUILD" = 1 ] || [ -n '${{ inputs.recipes }}' ]; then
             make CONF= ONEKVM_MACHINE=${{ matrix.machine }} build package ${{ needs.resolve.outputs.recipes }}
           else
             make CONF= ONEKVM_MACHINE=${{ matrix.machine }} build extension ${{ needs.resolve.outputs.extension_id }}
