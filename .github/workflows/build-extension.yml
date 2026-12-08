@@ -218,10 +218,15 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: workspace/onekvm-distro/.oe/sstate-cache
-          key: ext-sstate-v1-${{ matrix.machine }}-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}-${{ github.sha }}
+          key: ext-sstate-v1-${{ matrix.machine }}-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ext-sstate-v1-${{ matrix.machine }}-${{ hashFiles('workspace/onekvm-distro/kas/base.yml') }}-
             ext-sstate-v1-${{ matrix.machine }}-
+
+      - name: Mark sstate baseline timestamp
+        if: inputs.cache_sstate
+        working-directory: ${{ github.workspace }}
+        run: touch /tmp/sstate-start-marker
 
       - name: Pin extension commit for clean release build
         if: inputs.signing_mode == 'release' || inputs.release_build
@@ -357,8 +362,23 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check for new sstate cache files
+        id: sstate-ready
+        if: always() && !cancelled() && inputs.cache_sstate && steps.sstate-cache.outputs.cache-hit != 'true' && steps.sstate-cache.outputs.cache-primary-key != ''
+        working-directory: ${{ github.workspace }}
+        run: |
+          cache=workspace/onekvm-distro/.oe/sstate-cache
+          if [ -d "$cache" ]; then
+            find "$cache" -type f \( -name '*.tmp*' -o -name '*.lock' \) -delete 2>/dev/null || true
+            if [ -f /tmp/sstate-start-marker ] && [ -n "$(find "$cache" -type f -newer /tmp/sstate-start-marker -size +0c -print -quit)" ]; then
+              echo 'ready=true' >> "$GITHUB_OUTPUT"
+            elif [ ! -f /tmp/sstate-start-marker ] && [ -n "$(find "$cache" -type f -size +0c -print -quit)" ]; then
+              echo 'ready=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - name: Save per-machine sstate cache
-        if: inputs.cache_sstate && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.sstate-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && steps.sstate-ready.outputs.ready == 'true'
         uses: actions/cache/save@v6
         with:
           path: workspace/onekvm-distro/.oe/sstate-cache
