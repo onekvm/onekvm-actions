@@ -182,22 +182,15 @@ jobs:
           sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h "$PWD"
 
-      - name: Enable KVM access
-        if: runner.environment == 'github-hosted'
-        working-directory: ${{ github.workspace }}
-        run: |
-          if [ -c /dev/kvm ]; then
-            sudo chmod a+rw /dev/kvm
-          fi
-
       - name: Check runner prerequisites
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
           docker info >/dev/null 2>&1 || podman info >/dev/null
-          if [ ! -c /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
-            echo "error: /dev/kvm is not readable/writable on this runner; use a KVM-enabled runner" >&2
-            exit 1
+          if [ -c /dev/kvm ]; then
+            ls -l /dev/kvm
+          else
+            echo "note: /dev/kvm not present on this runner; QEMU will use TCG software emulation"
           fi
 
       - name: Check out caller repository
@@ -299,6 +292,17 @@ jobs:
             make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 -- build package "${metadata[@]}" "${recipes[@]}"
           else
             make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 -- build extension "$EXTENSION_ID" "${metadata[@]}"
+          fi
+
+      - name: Enable KVM access after QEMU install
+        if: runner.environment == 'github-hosted'
+        working-directory: ${{ github.workspace }}
+        run: |
+          if [ -c /dev/kvm ]; then
+            sudo chmod a+rw /dev/kvm
+            ls -l /dev/kvm
+          else
+            echo "note: /dev/kvm not present; QEMU will fall back to TCG software emulation"
           fi
 
       - name: Run x86 integration test
