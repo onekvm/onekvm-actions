@@ -83,6 +83,7 @@ jobs:
 | `use_prebuilt_image` | `true` | 扩展模式优先使用目标版本的预构建 QEMU 镜像及随附 IPK。设为 `false` 可使用 OE 构建镜像。 |
 | `x86_image_url`、`x86_image_sha256` | 目标版本配置 | 覆盖预构建压缩包的 URL 和 SHA-256。 |
 | `test_package` | `false` | 扩展模式下从签名源安装新构建的包，核对版本、验证扩展并卸载。需要指定 `extension_id`、使用预构建镜像并留空 `test_command`。 |
+| `test_samba_release_policy` | `false` | 配合 `test_package` 和 `extension_id: samba`，检查虚拟机能解析两个 IPK 的依赖、拒绝临时签名的特权运行包，并保持已安装包列表不变。此项不验证正式签名安装。 |
 | `full_history` | `false` | 获取调用仓库的完整历史，供需要固定提交的配方使用。`build-extension.yml` 也支持此选项。 |
 | `build_image` | `true` | 扩展模式使用 OE 重建时，先构建 QEMU 镜像和更新包，再构建扩展和 feed 元数据的 IPK。测试使用已有产物或只需 IPK 时，可设为 `false`。 |
 

@@ -83,6 +83,7 @@ jobs:
 | `use_prebuilt_image` | `true` | In extension mode, use the target’s prebuilt QEMU image and bundled IPKs when available. Set to `false` for an OE image build. |
 | `x86_image_url`, `x86_image_sha256` | Target registry | Override the prebuilt archive URL and its SHA-256. |
 | `test_package` | `false` | In extension mode, install the newly built package from a signed feed, check its version, validate the extension and remove it. Requires `extension_id`, a prebuilt image and an empty `test_command`. |
+| `test_samba_release_policy` | `false` | With `test_package` and `extension_id: samba`, check that the guest resolves both IPKs, rejects the CI signature for the privileged runtime and keeps the installed package list unchanged. This does not test a release-signed installation. |
 | `full_history` | `false` | Fetch all caller refs for recipes that need locked commits. Also available in `build-extension.yml`. |
 | `build_image` | `true` | In extension mode with an OE rebuild, build the QEMU image and update bundle before the extension and feed metadata IPKs. Set to `false` when the test uses existing artifacts or needs only IPKs. |
 
