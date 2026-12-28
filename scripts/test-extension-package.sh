@@ -22,6 +22,10 @@ cleanup() {
     if (( status != 0 )); then
         echo "result=FAIL stage=$stage" | tee "$results_dir/summary.txt"
         if [[ -n $qemu_pid ]]; then
+            if [[ $stage == install ]]; then
+                guest "opkg -V4 --noaction install $package" 2>&1 | tee "$results_dir/opkg.log"
+                guest "opkg info $package; opkg status onekvm-extension-host" >"$results_dir/packages.txt" 2>&1
+            fi
             guest 'journalctl -b --no-pager -n 150 -u onekvm-extension-host.service -u onekvm.service' >"$results_dir/guest.log" 2>&1
         fi
     fi
@@ -59,6 +63,7 @@ done
 [[ -s $feed/onekvm-feed-metadata.ipk && $feed/$package.ipk -ef ${roots[0]} ]]
 make_opkg_index "$feed"
 sign_test_feed "$feed"
+cp "$feed/Packages" "$results_dir/Packages"
 version=$(awk -v pkg="$package" '$1=="Package:" {match_pkg=($2==pkg)} match_pkg && $1=="Version:" {print $2}' "$feed/Packages")
 [[ -n $version ]]
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$feed" >"$results_dir/feed.log" 2>&1 &
