@@ -75,6 +75,10 @@ on:
         description: "Install, validate and remove the built extension in the prebuilt x86 guest"
         type: boolean
         default: false
+      test_samba_release_policy:
+        description: "Verify that the Samba privileged runtime rejects a CI-signed feed without installing anything"
+        type: boolean
+        default: false
       test_command:
         description: "Optional shell command run in workspace/onekvm-distro after the extension-mode builds"
         type: string
@@ -104,6 +108,7 @@ jobs:
       - name: Validate integration inputs
         env:
           TEST_PACKAGE: ${{ inputs.test_package }}
+          TEST_SAMBA_RELEASE_POLICY: ${{ inputs.test_samba_release_policy }}
           TEST_COMMAND: ${{ inputs.test_command }}
           MODE: ${{ inputs.mode }}
           SUITE: ${{ inputs.suite }}
@@ -112,6 +117,10 @@ jobs:
         run: |
           if [ "$TEST_PACKAGE" = true ] && { [ "$MODE" != extension ] || [ -z "$EXTENSION_ID" ] || [ -n "$TEST_COMMAND" ]; }; then
             echo "error: test_package requires extension mode, extension_id and no test_command" >&2
+            exit 2
+          fi
+          if [ "$TEST_SAMBA_RELEASE_POLICY" = true ] && { [ "$TEST_PACKAGE" != true ] || [ "$EXTENSION_ID" != samba ]; }; then
+            echo "error: test_samba_release_policy requires test_package and extension_id samba" >&2
             exit 2
           fi
           case "$MODE" in
@@ -337,6 +346,7 @@ jobs:
       - name: Run x86 integration test
         env:
           TEST_PACKAGE: ${{ inputs.test_package }}
+          TEST_SAMBA_RELEASE_POLICY: ${{ inputs.test_samba_release_policy }}
           EXTENSION_ID: ${{ needs.resolve.outputs.extension_id }}
           MODE: ${{ inputs.mode }}
           SUITE: ${{ inputs.suite }}

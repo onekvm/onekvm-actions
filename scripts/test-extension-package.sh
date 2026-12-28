@@ -22,6 +22,10 @@ cleanup() {
     if (( status != 0 )); then
         echo "result=FAIL stage=$stage" | tee "$results_dir/summary.txt"
         if [[ -n $qemu_pid ]]; then
+            if [[ $stage == install ]]; then
+                guest "opkg -V4 --noaction install $package" 2>&1 | tee "$results_dir/opkg.log"
+                guest "opkg info $package; opkg status onekvm-extension-host" >"$results_dir/packages.txt" 2>&1
+            fi
             guest 'journalctl -b --no-pager -n 150 -u onekvm-extension-host.service -u onekvm.service' >"$results_dir/guest.log" 2>&1
         fi
     fi
@@ -59,6 +63,7 @@ done
 [[ -s $feed/onekvm-feed-metadata.ipk && $feed/$package.ipk -ef ${roots[0]} ]]
 make_opkg_index "$feed"
 sign_test_feed "$feed"
+cp "$feed/Packages" "$results_dir/Packages"
 version=$(awk -v pkg="$package" '$1=="Package:" {match_pkg=($2==pkg)} match_pkg && $1=="Version:" {print $2}' "$feed/Packages")
 [[ -n $version ]]
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$feed" >"$results_dir/feed.log" 2>&1 &
@@ -72,14 +77,37 @@ kill -0 "$feed_pid"
 install_test_feed_trust
 
 stage=install
-guest "sh -s -- $package" <<'SH' 2>&1 | tee "$results_dir/install.log"
+guest 'sh -s' <<'SH'
 set -eu
 grep -qx 'option check_signature 1' /etc/opkg/opkg.conf
 printf '%s\n' 'src/gz onekvm-metadata http://10.0.2.2:8080' \
     'src/gz onekvm-extensions http://10.0.2.2:8080' >/etc/opkg/onekvm-feed.conf
 rm -f /data/pkg-state/opkg/lists/* /run/onekvm/opkg-update.json
-onekvm-extension install "$1" </dev/null
 SH
+
+if [[ ${TEST_SAMBA_RELEASE_POLICY:-false} == true ]]; then
+    # A PR feed cannot authorize a privileged runtime. Require a complete
+    # transaction and the specific release-signature denial, not any failure.
+    [[ $id == samba && -s $feed/onekvm-samba-runtime.ipk ]]
+    guest 'opkg list-installed' >"$results_dir/before.txt"
+    if guest "onekvm-extension install $package" </dev/null >"$results_dir/install.log" 2>&1; then
+        echo "Unexpectedly installed Samba from a CI-signed feed" >&2
+        exit 1
+    fi
+    cat "$results_dir/install.log"
+    grep -Fq 'Samba privileged runtime requires installation from the OneKVM release-signed package feed' "$results_dir/install.log"
+    for name in "$package" onekvm-samba-runtime; do
+        grep -Fq "GET /$name.ipk HTTP/1.1\" 200 " "$results_dir/feed.log"
+    done
+    guest "opkg --noaction install $package" >"$results_dir/plan.txt" 2>&1
+    guest 'opkg list-installed' >"$results_dir/after.txt"
+    diff -u "$results_dir/before.txt" "$results_dir/after.txt"
+    guest 'test ! -e /data/onekvm/apps/samba && test ! -e /data/onekvm/privileged-runtimes/onekvm-samba-runtime'
+    echo "result=PASS stage=release-signature-rejection package=$package version=$version" | tee "$results_dir/summary.txt"
+    exit 0
+fi
+
+guest "onekvm-extension install $package" </dev/null 2>&1 | tee "$results_dir/install.log"
 stage=validate
 guest "opkg status $package" | tee "$results_dir/status.txt"
 grep -Fx "Version: $version" "$results_dir/status.txt"
