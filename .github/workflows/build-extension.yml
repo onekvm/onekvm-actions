@@ -19,6 +19,10 @@ on:
         description: "Root package name for .ipks v2 bundle (defaults to first recipe or onekvm-extension-<id>)"
         type: string
         default: ""
+      full_history:
+        description: "Fetch all extension refs for recipes that also use locked Git revisions"
+        type: boolean
+        default: false
       repository_name:
         description: "Workspace directory name for the caller repository (defaults to caller repo name)"
         type: string
@@ -178,7 +182,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: workspace/${{ needs.resolve.outputs.repository_name }}
-          fetch-depth: ${{ (inputs.signing_mode == 'release' || inputs.release_build) && '0' || '1' }}
+          fetch-depth: ${{ (inputs.full_history || inputs.signing_mode == 'release' || inputs.release_build) && '0' || '1' }}
           persist-credentials: false
 
       - name: Check out onekvm-distro

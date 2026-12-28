@@ -23,6 +23,10 @@ on:
         description: "Optional explicit space-separated recipe PNs for extension mode"
         type: string
         default: ""
+      full_history:
+        description: "Fetch all extension refs for recipes that also use locked Git revisions"
+        type: boolean
+        default: false
       repository_name:
         description: "Workspace directory name for the caller repository (defaults to caller repo name)"
         type: string
@@ -67,6 +71,10 @@ on:
         description: "Override the prebuilt x86 image bundle SHA-256"
         type: string
         default: ""
+      test_package:
+        description: "Install, validate and remove the built extension in the prebuilt x86 guest"
+        type: boolean
+        default: false
       test_command:
         description: "Optional shell command run in workspace/onekvm-distro after the extension-mode builds"
         type: string
@@ -95,11 +103,17 @@ jobs:
     steps:
       - name: Validate integration inputs
         env:
+          TEST_PACKAGE: ${{ inputs.test_package }}
+          TEST_COMMAND: ${{ inputs.test_command }}
           MODE: ${{ inputs.mode }}
           SUITE: ${{ inputs.suite }}
           EXTENSION_ID: ${{ inputs.extension_id }}
           RECIPES: ${{ inputs.recipes }}
         run: |
+          if [ "$TEST_PACKAGE" = true ] && { [ "$MODE" != extension ] || [ -z "$EXTENSION_ID" ] || [ -n "$TEST_COMMAND" ]; }; then
+            echo "error: test_package requires extension mode, extension_id and no test_command" >&2
+            exit 2
+          fi
           case "$MODE" in
             extension|full) ;;
             *) echo "error: mode must be extension or full" >&2; exit 2 ;;
@@ -186,6 +200,10 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
+          if [ "${{ inputs.test_package }}" = true ] && [ "$USE_PREBUILT_X86" != true ]; then
+            echo "error: test_package requires a prebuilt x86 image" >&2
+            exit 2
+          fi
           docker info >/dev/null 2>&1 || podman info >/dev/null
           if [ -c /dev/kvm ]; then
             ls -l /dev/kvm
@@ -197,6 +215,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: workspace/${{ needs.resolve.outputs.repository_name }}
+          fetch-depth: ${{ inputs.full_history && '0' || '1' }}
           persist-credentials: false
 
       - name: Check out onekvm-distro
@@ -205,6 +224,16 @@ jobs:
           repository: ${{ needs.resolve.outputs.distro_repo }}
           ref: ${{ needs.resolve.outputs.distro_ref }}
           path: workspace/onekvm-distro
+          persist-credentials: false
+
+      - name: Check out package test
+        if: inputs.test_package
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: actions-meta
+          sparse-checkout: scripts/test-extension-package.sh
           persist-credentials: false
 
       - name: Install host QEMU test tools
@@ -307,6 +336,8 @@ jobs:
 
       - name: Run x86 integration test
         env:
+          TEST_PACKAGE: ${{ inputs.test_package }}
+          EXTENSION_ID: ${{ needs.resolve.outputs.extension_id }}
           MODE: ${{ inputs.mode }}
           SUITE: ${{ inputs.suite }}
           TEST_COMMAND: ${{ inputs.test_command }}
@@ -322,6 +353,8 @@ jobs:
           fi
           if [ "$MODE" = 'full' ]; then
             make CONF= ONEKVM_MACHINE=onekvm-qemux86-64 test x86 "$SUITE"
+          elif [ "$TEST_PACKAGE" = true ]; then
+            bash "$GITHUB_WORKSPACE/actions-meta/scripts/test-extension-package.sh" "$EXTENSION_ID"
           elif [ -n "$TEST_COMMAND" ]; then
             bash -euo pipefail -c "$TEST_COMMAND"
           elif [ "$USE_PREBUILT_X86" = 'true' ]; then
