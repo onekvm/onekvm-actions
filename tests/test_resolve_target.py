@@ -49,8 +49,8 @@ class ResolveTargetTests(unittest.TestCase):
                 {"id": "x86_64_generic-v3", "machine": "onekvm-qemux86-64"},
             ],
         )
-        self.assertTrue(result["x86_image_url"].endswith("/onekvm-qemux86-64-ci-0.2.0-preview.tar.zst"))
-        self.assertEqual(result["x86_image_sha256"], "1f2fec4f7c5757103e7f9c62ae299a6c8a75c5ac19a9141f3f7b8597516a764a")
+        self.assertTrue(result["x86_image_url"].endswith("/ci-x86-0.2.0-preview-20261228/onekvm-qemux86-64-ci-0.2.0-preview.tar.zst"))
+        self.assertEqual(result["x86_image_sha256"], "08111b7aeb14f6bb67217f4761906257aef9c23cfc9b8a1d5d9bf51d491b83c5")
 
     def test_overrides_and_cli_github_output(self):
         with tempfile.TemporaryDirectory() as tmp:
